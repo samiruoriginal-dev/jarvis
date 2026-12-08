@@ -266,8 +266,10 @@ TOOLS = [
     {"name": "criar_pasta", "description": "Cria uma pasta.", "parameters": {"type": "object", "properties": {"caminho": {"type": "string"}}, "required": ["caminho"]}},
     {"name": "abrir", "description": "Abre um arquivo, pasta ou documento gerado (pelo nome) no programa padrão.",
      "parameters": {"type": "object", "properties": {"alvo": {"type": "string"}}, "required": ["alvo"]}},
-    {"name": "enviar_whatsapp_aberto", "description": "Localiza a conversa por nome no WhatsApp Web do JARVIS e envia o texto, verificando o contato e pedindo confirmação. Resolva ele/ela pelo contexto ou pergunte o nome. Use para pedidos de enviar; reproduzir o texto no chat não envia.",
-     "parameters": {"type": "object", "properties": {"contato": {"type":"string"}, "texto": {"type":"string"}}, "required":["contato","texto"]}},
+    {"name": "ver_tela", "description": "Vê o que está aberto na tela: janela ativa, outras janelas, textos dos controles e, se preciso, OCR. Para imagens, jogos e vídeos pode usar um modelo de visão (pede autorização). Use para 'o que está aberto/aparecendo na minha tela?'. Responda só com o que o relatório mostra e diga quando só deu para ler o título.",
+     "parameters": {"type": "object", "properties": {"pergunta": {"type": "string", "description": "o que o usuário quer saber da tela"}}, "required": []}},
+    {"name": "whatsapp_mensagem", "description": "Começa o envio de uma mensagem pelo WhatsApp Desktop para um contato. Só recebe o contato: o JARVIS pergunta o texto ao usuário, escreve o rascunho, lê de volta e só envia quando ele confirmar. Nunca escreva você mesmo o texto da mensagem.",
+     "parameters": {"type": "object", "properties": {"contato": {"type":"string"}}, "required":["contato"]}},
     {"name": "mensagem_whatsapp", "description": "Abre a conversa com a mensagem preenchida para envio pelo usuário. Peça o telefone com DDI e DDD caso falte. Nunca invente o número.",
      "parameters": {"type": "object", "properties": {"telefone": {"type": "string"}, "texto": {"type": "string"}}, "required": ["telefone","texto"]}},
     {"name": "enviar_email", "description": "Envia uma mensagem pelo Outlook clássico após o usuário confirmar. Peça o endereço se faltar. Use apenas um destinatário explicitamente indicado.",
@@ -330,7 +332,9 @@ class Agent:
         self.recent = []             # arquivos recentes encontrados/abertos
         self.gen = 0                 # muda a cada interrupção; etapas antigas se descartam sozinhas
         self._tl = threading.local()
-        self.ditado_whatsapp = None
+        import dialogo_whatsapp, whatsapp_desktop
+        self.wa = dialogo_whatsapp.Dialogo(lambda: whatsapp_desktop.WhatsApp(self.check_cancel),
+                                           lambda m: getattr(self.ui, "log", print)(m))
         self.turn_docs = set()
         self.approved = set()        # pastas liberadas para envio só nesta sessão
         self.pending = None          # etapa que falhou no remoto, para tentar de novo
@@ -520,12 +524,14 @@ class Agent:
         self.ui.opened(str(p))
         return f"Aberto: {p}"
 
-    def t_enviar_whatsapp_aberto(self, contato, texto):
-        contato, texto = contato.strip(), texto.strip()
-        if not contato or not texto:
-            return "Preciso do nome do contato e do texto."
-        import whatsapp_web
-        return whatsapp_web.enviar(APP_DIR, contato, texto, self.ui.ask, self.check_cancel)
+    def t_ver_tela(self, pergunta=""):
+        import tela  # a janela do próprio JARVIS não conta: vale a última que você usou
+        h = next(iter(self.janelas.recentes(1)), None) or next(iter(pc.janelas()), None)
+        return tela.ver(h, pergunta, self.cfg, self.ui.ask)
+
+    def t_whatsapp_mensagem(self, contato):
+        # o texto vem sempre do usuário na próxima fala; o modelo não escreve mensagem
+        return self.wa.tratar(f"manda uma mensagem pra {contato.strip()}") or "Preciso do nome do contato."
 
     def t_mensagem_whatsapp(self, telefone, texto):
         numero = re.sub(r"[ ()+-]", "", telefone)
@@ -716,7 +722,7 @@ class Agent:
                 f"\nJanelas recentes (a primeira é a atual): {jan}\nJanela de trabalho: {trab}")
 
     def cancel(self):
-        self.ditado_whatsapp = None
+        self.wa.cancelar()
         self.gen += 1
         if self.history and self.history[-1]["role"] == "user":
             self.history.append({"role": "assistant", "content": "(interrompido pelo usuário)"})
@@ -793,7 +799,7 @@ class Agent:
     def run(self, text):
         self._tl.gen = self.gen
         self.turn_docs = set()
-        mensagem = self.pedido_whatsapp(text)
+        mensagem = self.wa.tratar(text)
         if mensagem is not None:
             self.registrar_turno(text, mensagem)
             return mensagem
@@ -872,7 +878,7 @@ class Agent:
                 except Exception as e:
                     out = f"ERRO em {fn}: {e}"
                     self.ui.progress(f"Problema: {e}")
-                if fn == "enviar_whatsapp_aberto":
+                if fn == "whatsapp_mensagem":  # a pergunta vai direto ao usuário, sem o modelo reescrever
                     self.registrar_turno(pergunta, out)
                     self.history.append({"role":"assistant", "content":out})
                     return out
@@ -883,34 +889,23 @@ class Agent:
         return "Parei: o pedido passou de 10 etapas sem concluir."
 
     def aguardando_mensagem(self):
-        pendente = self.ditado_whatsapp
-        return pendente is not None and time.monotonic() < pendente[1]
-
-    def pedido_whatsapp(self, text):
-        pedido = re.fullmatch(
-            r"(?:jarvis[,! ]+)?(?:manda|mande|mandar|envia|envie|enviar)\s+"
-            r"(?:(?:uma?\s+)?mensagem\s+)?(?:no whatsapp\s+)?(?:pra|para)\s+"
-            r"(?:(?:o|a)\s+)?(.+)", text.strip(), re.I | re.S)
-        if pedido:
-            partes = re.split(r"\s*:\s*|\s+(?:dizendo|falando|com o texto|(?:[oa] )?chamando de)\s+",
-                              pedido[1], maxsplit=1, flags=re.I)
-            contato = partes[0].strip(" .,!?")
-            if not contato:
-                return "Qual é o nome do contato?"
-            self.ditado_whatsapp = None
-            if len(partes) == 2 and partes[1].strip():
-                return self.t_enviar_whatsapp_aberto(contato, partes[1].strip())
-            self.ditado_whatsapp = (contato, time.monotonic() + 180)
-            return f"O que você quer enviar para {contato}?"
-        if self.aguardando_mensagem():
-            contato, _ = self.ditado_whatsapp
-            self.ditado_whatsapp = None
-            if norm(text).strip(" .,!?") in ("cancelar", "cancela", "deixa pra la", "nao quero mais"):
-                return "Envio cancelado."
-            return self.t_enviar_whatsapp_aberto(contato, text.strip())
-        return None
+        return self.wa.ativo()
 
     def fast_path(self, text):
+        if re.search(r"\bo ?que\b.*\b(?:tela|aberto|aberta|abertos)\b", norm(text)):
+            # não depende do modelo escolher a ferramenta; ele só resume o relatório, sem ferramentas
+            rel = self.t_ver_tela(text)
+            self.ui.log("[tela] " + " / ".join(l.split(":")[0] for l in rel.splitlines()))  # só as fontes, sem o conteúdo
+            try:
+                r = local_chat(self.cfg, [{"role": "system", "content":
+                    "Abaixo está o que foi lido da tela do usuário. Responda a ele, para falar em voz alta, em até 3 frases curtas: "
+                    "qual programa/janela está ativo, o que dá para ler nela e, se couber, as outras janelas abertas. Use só esses "
+                    "dados, não invente e não use a palavra relatório. Se só deu para ler o título, diga isso. Quando o conteúdo veio "
+                    "do OCR ou do modelo de visão, diga “pelo que li na imagem”."},
+                    {"role": "user", "content": rel}], timeout=90).get("content", "").strip()
+            except Exception:
+                r = ""
+            return r or rel.split("\n")[0]
         fluxo = re.fullmatch(
             r"(?:jarvis[,! ]+)?(?:roda|rode|rodar|executa|execute|executar|inicia|inicie)\s+"
             r"(?:o\s+)?fluxo(?:\s+(?:do|no)\s+power automate)?\s+(.+?)"

@@ -451,7 +451,7 @@ class Microfone:
         a = np.concatenate(self.frames) if self.frames else np.zeros(0, "float32")
         return a[-int(max_s * 16000):] if max_s else a
 
-    def transcrever(self, audio=None):
+    def transcrever(self, audio=None, filtro=True):  # filtro=False: sem o VAD do Whisper (ditado bem curto)
         """Devolve (texto, motivo). motivo explica quando não há texto."""
         import numpy as np
         if audio is None:
@@ -473,7 +473,7 @@ class Microfone:
                 audio, language="pt", beam_size=6, patience=1.2,
                 temperature=0.0, condition_on_previous_text=False,
                 hotwords="Jarvis, WhatsApp, Facebook, Roblox Studio",
-                vad_filter=True, vad_parameters={"speech_pad_ms": 400, "threshold": 0.4},
+                vad_filter=filtro, vad_parameters={"speech_pad_ms": 400, "threshold": 0.4},
             )  # sem initial_prompt: com ele o Whisper 'repete' o prompt em áudio curto/cortado
             t = " ".join(s.text.strip() for s in segs).strip()
         return t, ("" if t else "não entendi nenhuma palavra")

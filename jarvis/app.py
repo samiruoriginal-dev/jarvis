@@ -609,10 +609,10 @@ class App:
 
     def para_mim(self, t, nivel):
         """Thread. Fala sem 'Jarvis' com a conversa aberta: é com o JARVIS? Devolve (sim?, motivo)."""
+        if self.nivel_voce and nivel < 0.4 * self.nivel_voce:  # vale também no WhatsApp: voz da sala não confirma envio
+            return False, f"voz mais baixa/longe que a sua ({nivel:.3f} < {0.4 * self.nivel_voce:.3f})"
         if self.agent.aguardando_mensagem():
             return True, "resposta ao pedido de texto do WhatsApp"
-        if self.nivel_voce and nivel < 0.4 * self.nivel_voce:
-            return False, f"voz mais baixa/longe que a sua ({nivel:.3f} < {0.4 * self.nivel_voce:.3f})"
         frase = core.norm(t).strip(" .,!?")
         if re.match(r"^(?:abre|abra|feche|diminua|abaixa|aumenta|pause|pesquise|calcule|repita|quanto e|que horas sao|e depois|mais um pouco|pode descansar|volta pra janela anterior)\b", frase):
             return True, "comando ou pergunta direta"
@@ -729,6 +729,8 @@ Fala nova: “{t}”"""}]
             t0 = time.time()
             try:
                 t, motivo = self.mic.transcrever()
+                if not t and self.agent.aguardando_mensagem():  # ditado curto ("A-B")
+                    t, motivo = self.mic.transcrever(filtro=False)
             except Exception as e:
                 self.write_log(traceback.format_exc())
                 t, motivo = "", f"o reconhecimento de voz falhou ({e})"
@@ -802,8 +804,12 @@ Fala nova: “{t}”"""}]
             eco = inicio_tts <= inicio <= (fim_tts or time.time()) if inicio_tts else False
             t0 = time.time()
             fim_fala = max(inicio, t0 - self.mic.espera_s)
-            janela = inicio < self.janela_ate
+            esperando = self.agent.aguardando_mensagem()  # o WhatsApp pediu texto/confirmação: resposta curta vale sem "Jarvis"
+            janela = inicio < self.janela_ate or esperando
             t, why = self.mic.transcrever(audio)
+            if not t and esperando and not eco:  # ditado curto ("A-B") que o VAD do Whisper descartaria
+                t, why = self.mic.transcrever(audio, filtro=False)
+                why = why or "(segunda tentativa sem o filtro de voz)"
             self.write_log(f"[etapa] fala de {len(audio) / 16000:.1f}s ({motivo}), transcrita em {time.time() - t0:.1f}s: “{t}” {why}")
             m, resto, antes = chamado(t)
             nivel = voz.nivel_fala(audio)
@@ -819,7 +825,7 @@ Fala nova: “{t}”"""}]
                     return self.write_log(f"[eco ignorado] {t}")
                 if not t:
                     return self.write_log(f"[sem envio] {why}")
-                if not self.escuta or (not m and janela and inicio >= self.janela_ate):
+                if not self.escuta or (not m and not esperando and janela and inicio >= self.janela_ate):
                     return
                 if self.voz_ask and (m or janela):
                     if SIM.match(resto) or NAO.match(resto):
