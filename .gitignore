@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.log
+memoria.sqlite3
+config.json
+config.bak.json
+rascunhos/
+node_modules/
