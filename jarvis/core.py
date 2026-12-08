@@ -18,7 +18,7 @@ DEFAULT_CONFIG = {
     "pastas": [{"caminho": str(Path.home() / "Documents"), "remoto": False}],
     "voz_resposta": True,
     "whisper_modelo": "small",
-    "espera_s": 2.0,     # silêncio depois da última palavra antes de enviar (você escolheu 2 s)
+    "espera_s": 4.0,     # silêncio depois da última palavra antes de enviar (você escolheu 4 s)
     "conversa_s": 180,   # conversa aberta sem "Jarvis" desde a sua última fala aceita
 }
 

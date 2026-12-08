@@ -75,7 +75,7 @@ class App:
         self.q = queue.Queue()
         self.agent = core.Agent(self.cfg, self)
         self.mic = voz.Microfone(self.cfg.get("whisper_modelo", "small"))
-        self.mic.espera_s = float(self.cfg.get("espera_s", 2.0))
+        self.mic.espera_s = float(self.cfg.get("espera_s", 4.0))
         self.falante = voz.Falante(lambda k, d: self.q.put((None, "fala", k, d)), self.cfg.get("voz") or None)
         self.run_id, self.busy, self.recording, self.via_voz = 0, False, False, False
         self.state, self.t0, self.asks, self.queued, self.last_text = "pronto", time.time(), [], None, ""

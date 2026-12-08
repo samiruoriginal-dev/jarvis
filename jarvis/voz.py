@@ -211,7 +211,7 @@ class Microfone:
         self.niveis = collections.deque(maxlen=600)
         self.carregando, self.lock_modelo = threading.Lock(), threading.Lock()
         self.nome, self.detector, self.fim_fala, self.vad = "", None, threading.Event(), None
-        self.continuo, self.on_fala, self.espera_s = False, None, 2.0  # envia 2 s depois da última palavra
+        self.continuo, self.on_fala, self.espera_s = False, None, 4.0  # envia 4 s depois da última palavra
         self.fila_wav, self.t0_seg = collections.deque(), None
         self._lk = threading.Lock()  # callback do áudio x descartar() da interface
         self.hist = collections.deque(maxlen=200)  # (p, rms) dos últimos ~6 s
