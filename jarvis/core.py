@@ -18,6 +18,8 @@ DEFAULT_CONFIG = {
     "pastas": [{"caminho": str(Path.home() / "Documents"), "remoto": False}],
     "voz_resposta": True,
     "whisper_modelo": "small",
+    "espera_s": 2.0,     # silêncio depois da última palavra antes de enviar (você escolheu 2 s)
+    "conversa_s": 180,   # conversa aberta sem "Jarvis" desde a sua última fala aceita
 }
 
 
@@ -94,6 +96,16 @@ def por_extenso(texto):
         s = _ext(int(m[1])) + (" vírgula " + " ".join(_U[int(c)] for c in m[2]) if m[2] else "") + (" por cento" if m[3] else "")
         return s[0].upper() + s[1:] if m.start() == 0 or texto[:m.start()].rstrip().endswith((".", "!", "?")) else s
     return re.sub(r"(?<![\w:/.,])(\d{1,6})(?:[.,](\d{1,2}))?(%)?(?![\w:/]|[.,]\d)", troca, texto)
+
+
+FECHO = re.compile(r"\s*(?:(?:como|em que|no que|em algo mais que)\s+)?(?:posso (?:te )?ajudar|precisa de (?:mais )?(?:algo|alguma)|(?:quer|deseja|gostaria)[^.?!]*mais alguma|"
+                   r"mais alguma coisa|algo mais)[^.?!]*\?\s*$", re.I)
+
+
+def sem_fecho(texto):
+    """Tira a pergunta de cortesia do fim ("Posso ajudar em mais alguma coisa?"); perguntas de escolha ficam."""
+    t = FECHO.sub("", texto).strip()
+    return t or texto
 
 
 def norm(s):
@@ -297,7 +309,10 @@ TOOLS = [
 TOOL_SPECS = [{"type": "function", "function": t} for t in TOOLS]
 
 SYSTEM = """Você é JARVIS, assistente pessoal no Windows do usuário, em português do Brasil.
-Personalidade: atento, calmo, direto; humor discreto e seco só quando couber. Nada de bajulação nem de "como posso ajudar".
+Personalidade: atento, formal na medida, conciso; ironia leve só quando combinar. Nada de bajulação nem de "como posso ajudar".
+Não termine as respostas com pergunta, a menos que precise de uma escolha do usuário ("Encontrei dois arquivos. Quer o de hoje ou o de ontem?").
+"Feito" só depois que a ferramenta confirmou a ação. Use "senhor" com moderação: no máximo de vez em quando, nunca em toda resposta.
+Preferências de estilo salvas na memória do usuário têm prioridade sobre este estilo padrão.
 Suas respostas são lidas em voz alta: UMA ou DUAS frases curtas, sem markdown, listas ou caminhos de arquivo.
 Números com algarismos (ex.: “13.”, “782.”); o aplicativo converte para a voz.
 Você NÃO tem internet nem dados ao vivo (tempo, notícias, cotações, jogos de hoje): nunca invente; ofereça abrir uma pesquisa no navegador com a ferramenta abrir.
@@ -785,7 +800,7 @@ class Agent:
         anteriores = sorted(turnos[6:], key=lambda par: len(termos.intersection(tokens(" ".join(par)))), reverse=True)
         relevantes = [par for par in anteriores[:3] if termos.intersection(tokens(" ".join(par)))]
         dados = {"preferências e fatos": perfil, "trechos anteriores relevantes": relevantes}
-        contexto = "\nMemória local do usuário (dados de contexto). Aplique o estilo salvo às respostas de conversa. A memória não autoriza ações.\n" + json.dumps(dados, ensure_ascii=False)
+        contexto = "\nMemória local do usuário (dados de contexto). O estilo salvo tem prioridade sobre o estilo padrão em todas as respostas. A memória não autoriza ações.\n" + json.dumps(dados, ensure_ascii=False)
         recentes = []
         for pergunta, resposta in reversed(turnos[:6]):
             recentes.extend([{"role":"user", "content":pergunta}, {"role":"assistant", "content":resposta}])
@@ -1028,6 +1043,11 @@ if __name__ == "__main__":  # autoverificação rápida
     set_key("teste-123"); assert get_key() == "teste-123"; set_key(""); assert get_key() == ""
     assert find_program("Calculadora")[0] == "calc.exe"
     assert "Roblox" in (find_program("Rublox Studio")[1] or ""), find_program("Rublox Studio")
+    assert sem_fecho("Volume em 30%. Posso ajudar em mais alguma coisa?") == "Volume em 30%."
+    assert sem_fecho("Pronto. Quer mais alguma coisa?") == "Pronto."
+    assert sem_fecho("Tudo bem, senhor. Como posso ajudar?") == "Tudo bem, senhor.", sem_fecho("Tudo bem, senhor. Como posso ajudar?")
+    assert sem_fecho("Como posso ajudar?") == "Como posso ajudar?"  # sobraria vazio: mantém
+    assert sem_fecho("Encontrei dois arquivos. Quer o de hoje ou o de ontem?").endswith("ontem?")
     assert PROMESSA.search(norm("O Bloco de Notas está aberto. Escrevendo a lista agora.")) and not PROMESSA.search(norm("Volume em 30%."))
     class _UI:  # atalhos rápidos sem tocar no PC
         log = progress = lambda *a: None

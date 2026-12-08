@@ -75,6 +75,7 @@ class App:
         self.q = queue.Queue()
         self.agent = core.Agent(self.cfg, self)
         self.mic = voz.Microfone(self.cfg.get("whisper_modelo", "small"))
+        self.mic.espera_s = float(self.cfg.get("espera_s", 2.0))
         self.falante = voz.Falante(lambda k, d: self.q.put((None, "fala", k, d)), self.cfg.get("voz") or None)
         self.run_id, self.busy, self.recording, self.via_voz = 0, False, False, False
         self.state, self.t0, self.asks, self.queued, self.last_text = "pronto", time.time(), [], None, ""
@@ -523,6 +524,7 @@ class App:
             return
         self.via_voz = via_voz
         self.t_envio = time.time()
+        self._tempos = {}  # pedido por voz: segmento/stop_listening põem os tempos da escuta logo depois
         self.say(text, "user")
         self.you.config(text="Você: " + text)
         self.him.config(text="")
@@ -573,8 +575,12 @@ class App:
         self.busy = False
         self.acao_atual = ""
         self.voz_ask = None
+        tp = getattr(self, "_tempos", None)
+        if tp is not None:
+            tp["decisão"] = time.time() - getattr(self, "t_envio", time.time())
+            tp["_resposta"] = time.time()
         if not kind:
-            msg = core.por_extenso(msg)  # o modelo erra menos com algarismos; tela e voz recebem por extenso
+            msg = core.por_extenso(core.sem_fecho(msg))  # o modelo erra menos com algarismos; tela e voz recebem por extenso
         self.say(msg, "warn" if kind else "bot")
         self.him.config(text=msg, fg=AMBER if kind else FG)
         if kind == "remote":
@@ -614,7 +620,9 @@ class App:
         if self.agent.aguardando_mensagem():
             return True, "resposta ao pedido de texto do WhatsApp"
         frase = core.norm(t).strip(" .,!?")
-        if re.match(r"^(?:abre|abra|feche|diminua|abaixa|aumenta|pause|pesquise|calcule|repita|quanto e|que horas sao|e depois|mais um pouco|pode descansar|volta pra janela anterior)\b", frase):
+        if re.match(r"^(?:abre|abra|feche|diminua|abaixa|aumenta|pause|pesquise|calcule|repita|quanto e|que horas sao|e depois|mais um pouco|pode descansar|volta pra janela anterior"
+                    r"|e o (?:primeiro|segundo|terceiro|outro|proximo|ultimo)|e a (?:primeira|segunda|terceira|outra|proxima|ultima)"
+                    r"|mais (?:baixo|alto)|manda (?:pra|para) (?:ela|ele))\b", frase):
             return True, "comando ou pergunta direta"
         hist = "\n".join(l.replace("[user]", "Você:").replace("[bot]", "JARVIS:")
                          for l in self.transcript if l.startswith(("[user]", "[bot]")))
@@ -639,6 +647,12 @@ Fala nova: “{t}”"""}]
         if tipo in ("S", "E"):
             self.write_log(f"[voz do JARVIS] {'começou' if tipo == 'S' else 'terminou'}")
         if tipo == "S":
+            tp = getattr(self, "_tempos", None)
+            if tp and "_resposta" in tp:  # uma linha por pedido: onde está a demora
+                tp["início do áudio"] = time.time() - tp.pop("_resposta")
+                self.write_log("[tempos] " + " | ".join(f"{k} {v:.1f}s" for k, v in tp.items())
+                               + f" | total {sum(tp.values()):.1f}s")
+                self._tempos = None
             self.tts = [time.time(), 0.0]
             self.speak_pending = False
             self.set_state("falando")
@@ -735,6 +749,8 @@ Fala nova: “{t}”"""}]
                 self.write_log(traceback.format_exc())
                 t, motivo = "", f"o reconhecimento de voz falhou ({e})"
             self.write_log(f"[etapa] transcrição em {time.time() - t0:.1f}s: “{t}” {motivo}")
+            d = getattr(self.mic, "detector_final", None)
+            self._tempos_manual = self.novos_tempos(d.motivo if d else "", time.time() - t0)
             self.q.put((None, "voz", t, motivo))
         threading.Thread(target=work, daemon=True).start()
 
@@ -757,6 +773,13 @@ Fala nova: “{t}”"""}]
             self.say(t, "user")
             return self.root.after(300, self.next_script) if self.roteiro else None
         self.send(t, via_voz=True)
+        self._tempos = getattr(self, "_tempos_manual", None) or {}
+
+    @staticmethod
+    def novos_tempos(motivo, transcricao):
+        """Tempos da escuta de um pedido: o fim da fala é a pausa medida pelo detector (≈ o silêncio configurado)."""
+        m = re.search(r"([\d.]+)s sem fala", motivo or "")
+        return ({"fim da fala": float(m[1])} if m else {}) | {"transcrição": transcricao}
 
     def retomar_escuta(self):
         """Depois de uma gravação manual, volta a esperar 'Jarvis' se o modo estiver ligado."""
@@ -796,7 +819,7 @@ Fala nova: “{t}”"""}]
         self.draw(force=True)
 
     def segmento(self, audio, motivo, inicio):
-        """Thread: uma fala completa (2 s de silêncio depois da última palavra) no modo contínuo."""
+        """Thread: uma fala completa (espera_s de silêncio depois da última palavra) no modo contínuo."""
         inicio = inicio or time.time()
         feito = [False]
         try:
@@ -806,17 +829,23 @@ Fala nova: “{t}”"""}]
             fim_fala = max(inicio, t0 - self.mic.espera_s)
             esperando = self.agent.aguardando_mensagem()  # o WhatsApp pediu texto/confirmação: resposta curta vale sem "Jarvis"
             janela = inicio < self.janela_ate or esperando
-            t, why = self.mic.transcrever(audio)
+            self._transcrevendo = janela or self.mic.gatilho  # o HUD só mostra fala que pode ser com ele (TV não)
+            try:
+                t, why = self.mic.transcrever(audio)
+            finally:
+                self._transcrevendo = False
             if not t and esperando and not eco:  # ditado curto ("A-B") que o VAD do Whisper descartaria
                 t, why = self.mic.transcrever(audio, filtro=False)
                 why = why or "(segunda tentativa sem o filtro de voz)"
             self.write_log(f"[etapa] fala de {len(audio) / 16000:.1f}s ({motivo}), transcrita em {time.time() - t0:.1f}s: “{t}” {why}")
+            tempos = self.novos_tempos(motivo, time.time() - t0)
             m, resto, antes = chamado(t)
             nivel = voz.nivel_fala(audio)
             pra_mim, porque = (False, "")
             if t and not m and janela and not eco and not self.voz_ask:
                 t1 = time.time()
                 pra_mim, porque = self.para_mim(t, nivel)
+                tempos["filtro sem Jarvis"] = time.time() - t1
                 self.write_log(f"[etapa] sem “Jarvis”, conversa aberta: {'aceito' if pra_mim else 'ignoro'} — {porque} ({time.time() - t1:.1f}s)")
             if m and not resto and SAUDACAO.match(antes):  # "Oi, Jarvis": é uma saudação, o agente responde
                 resto = t.strip()
@@ -857,6 +886,7 @@ Fala nova: “{t}”"""}]
                 if self.cfg.get("teste_sem_executar"):
                     return self.say(resto, "user")
                 self.send(resto, via_voz=True)
+                self._tempos = tempos  # depois do send: ele zera os tempos de pedidos digitados
             def ui_e_conta():
                 try:
                     ui()
@@ -1024,17 +1054,34 @@ Fala nova: “{t}”"""}]
         if not getattr(self, "mini", None):
             return
         fora = ctypes.windll.user32.GetForegroundWindow() != int(self.root.wm_frame(), 16) or self.root.state() == "iconic"
-        ativo = self.state != "pronto" or self.recording or (self.escuta and (time.time() < self.janela_ate or self.mic.falando_agora() or self.contagem()))
-        self._mostrar_painel(bool(fora and ativo))
+        c = self.agent.wa.c if self.agent.aguardando_mensagem() else None  # cópia local: outra thread pode zerar
+        etapa = c.get("etapa") if c else None
+        espera = ("Aguardando sua confirmação" if self.voz_ask or etapa == "confirmar" else
+                  "Aguardando o texto da mensagem" if etapa == "texto" else
+                  "Aguardando: qual conversa?" if etapa == "escolher" else
+                  "Aguardando: pra quem?" if etapa == "contato" else "")
+        transcrevendo = self.state == "transcrevendo" or getattr(self, "_transcrevendo", False)
+        ativo = self.state != "pronto" or self.recording or espera or transcrevendo or \
+            (self.escuta and (time.time() < self.janela_ate or self.mic.falando_agora() or self.contagem()))
+        if ativo:  # segura 1,5 s depois de ficar inativo: sem piscar entre uma etapa e outra
+            self._painel_ate = time.time() + 1.5
+        self._mostrar_painel(bool(fora and time.time() < getattr(self, "_painel_ate", 0)))
         if not self.mini_visivel:
             return
         cv = self.mini_cv
         W, H = cv.winfo_width(), cv.winfo_height()
         desenhar_onda(cv, self.mic.niveis if (self.recording or self.escuta) else [], 2, W - 2, H / 2, H / 2 - 2, CYAN)
-        txt = self.contagem() or (self.acao_atual if self.busy and self.acao_atual else "") or \
-            {"ouvindo": "Ouvindo…", "transcrevendo": "Entendendo…", "pensando": "Trabalhando…", "falando": "Falando"}.get(self.state, "") or \
-            ("Pode falar" if time.time() < self.janela_ate else "Ouvindo…")
-        self.mini_lbl.config(text="● " + txt[:60], fg=CYAN if self.state != "falando" else FG)
+        if self.state == "falando":
+            txt, cor = "Falando", GREEN
+        elif transcrevendo:
+            txt, cor = "Transcrevendo…", CYAN
+        elif self.state == "pensando":
+            txt, cor = ("Executando: " + self.acao_atual) if self.acao_atual else "Pensando…", CYAN
+        elif espera:
+            txt, cor = espera, AMBER
+        else:
+            txt, cor = (self.contagem() or ("Ouvindo — pode falar" if time.time() < self.janela_ate else "Ouvindo…")), CYAN
+        self.mini_lbl.config(text="● " + txt[:60], fg=cor)
 
     # ---------- tela de carregamento (splash) ----------
     def _build_splash(self):
@@ -1141,6 +1188,8 @@ Fala nova: “{t}”"""}]
         remote = "FreeLLMAPI configurado" if core.get_key() and self.cfg.get("usar_remoto") else "sem FreeLLMAPI (tudo local)"
         motor = self.cfg["modelo_local"]
         self.say(f"Às ordens. Assistente: {motor}.", "prog")
+        self.write_log(f"[config em uso] envio após {self.mic.espera_s:g} s de silêncio; conversa aberta por "
+                       f"{self.cfg.get('conversa_s', 180)} s; voz {self.falante.voz_nome}; Whisper {self.cfg.get('whisper_modelo')}")
         def aquecer_voz():
             try:
                 self.falante.aquecer()
@@ -1480,8 +1529,21 @@ Fala nova: “{t}”"""}]
         def ouvir_voz():
             f = voz.Falante(lambda k, d: None, vz.get())
             threading.Thread(target=lambda: f.falar("Às ordens. Esta é a minha voz."), daemon=True).start()
-        self._btn(body, "Ouvir esta voz", ouvir_voz).pack(anchor="w", padx=14, pady=6)
-        for t, v in (("Enviar sozinho 2 s depois da minha última palavra", auto),
+        def comparar_vozes():  # toca cada voz instalada, uma depois da outra, com a mesma frase
+            def tocar():
+                for n in nomes:
+                    ev = threading.Event()
+                    f = voz.Falante(lambda k, d, ev=ev: k in ("E", "X") and ev.set(), n)
+                    apelido = n.split("-")[1].title() if n.startswith("pt_BR-") else n.split(" (")[0]
+                    f.falar(f"Voz {apelido}. Encontrei dois arquivos. Quer o de hoje ou o de ontem?")
+                    ev.wait(30)
+            threading.Thread(target=tocar, daemon=True).start()
+        linha = tk.Frame(body, bg=BG); linha.pack(anchor="w", padx=14, pady=6)
+        self._btn(linha, "Ouvir esta voz", ouvir_voz).pack(side="left")
+        self._btn(linha, f"Comparar as {len(nomes)} vozes instaladas", comparar_vozes).pack(side="left", padx=(8, 0))
+        field("Segundos de silêncio depois da minha última palavra antes de enviar (1 a 8)", "espera_s",
+              value=f"{self.mic.espera_s:g}")
+        for t, v in (("Enviar sozinho depois desse silêncio", auto),
                      ("Atender por “Jarvis” (microfone sempre aberto, só reage depois do nome)", escuta),
                      ("Usar o FreeLLMAPI para trabalho pesado", uso), ("Falar todas as respostas (não só quando eu falo)", fala)):
             tk.Checkbutton(body, text=t, variable=v, bg=BG, fg=FG, selectcolor=PANEL, activebackground=BG,
@@ -1500,6 +1562,10 @@ Fala nova: “{t}”"""}]
             for k in ("remoto_url", "remoto_modelo", "modelo_local"):
                 novo[k] = sw[k].get().strip()
             novo["atalho"] = sw["atalho"].get().strip().lower() or "ctrl+alt+j"
+            try:
+                novo["espera_s"] = min(8.0, max(1.0, float(sw["espera_s"].get().replace(",", "."))))
+            except ValueError:
+                novo["espera_s"] = self.mic.espera_s
             novo.update(pastas=pastas, usar_remoto=uso.get(), falar_sempre=fala.get(), parar_sozinho=auto.get(), voz=vz.get(),
                         atender_jarvis=escuta.get(),
                         microfone="" if mic.get() == mics[0] else mic.get())
@@ -1557,6 +1623,7 @@ Fala nova: “{t}”"""}]
                 return msg(f"Não consegui salvar: {e}", AMBER)  # janela continua aberta, campos preservados
             self.cfg.clear(); self.cfg.update(novo)  # o agente usa o mesmo dicionário
             self.falante.voz_nome = novo["voz"]
+            self.mic.espera_s = novo["espera_s"]
             if novo["atalho"] != getattr(self, "_atalho_ativo", None):
                 self.atalho_registrar()
             self._atalho_ativo = novo["atalho"]

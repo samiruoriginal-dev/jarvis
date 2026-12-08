@@ -112,6 +112,9 @@ def main():
     d.tratar("manda mensagem pra Dakota: oi"); d.tratar("pode")
     r = d.tratar("manda uma mensagem pra ela")
     assert r == "O que você quer enviar pra Dakota?", r
+    d.cancelar()
+    assert d.tratar("manda pra ela") == "O que você quer enviar pra Dakota?"  # continuação curta da conversa
+    assert novo()[0].tratar("manda pra ela") is None  # sem contato anterior, não é do fluxo
 
     # 9) a própria conversa: deixa claro que é a sua, mesmo com o seu nome no título
     d, wa = novo()

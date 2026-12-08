@@ -76,7 +76,7 @@ class Dialogo:
         t = (fala or "").strip()
         t = re.sub(r"^jarvis[,!\s]+", "", t, flags=re.I)
         m = PEDIDO.match(t)
-        if m and (m["obj"] or re.search(SEP, m["resto"])):
+        if m and (m["obj"] or re.search(SEP, m["resto"]) or (self.ultimo and norm(m["resto"]) in PRONOMES)):
             return self._comecar(m["resto"])
         if not self.ativo():
             return None
