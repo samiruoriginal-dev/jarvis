@@ -12,7 +12,9 @@ from urllib.parse import quote, urlencode
 APP_DIR = Path(os.environ.get("JARVIS_HOME") or Path(os.environ.get("APPDATA", Path.home())) / "Jarvis")  # JARVIS_HOME: testes isolados
 DRAFTS = (APP_DIR if os.environ.get("JARVIS_HOME") else Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Jarvis") / "rascunhos"
 CONFIG_FILE = APP_DIR / "config.json"
+PROVEDORES = ("Automático", "Gemini", "Codex", "Ollama")
 DEFAULT_CONFIG = {
+    "provedor": "Automático",
     "ollama_url": "http://127.0.0.1:11434",
     "modelo_local": "qwen3:14b",
     "remoto_url": "http://localhost:3001/v1",
@@ -34,6 +36,8 @@ def load_config():
         if cfg.get("voz") in (None, "Voz do Windows (Maria)"):
             cfg["voz"] = "Faber (português brasileiro)"
         cfg["voz_natural_v1"] = True
+    if cfg.get("provedor") not in PROVEDORES:
+        cfg["provedor"] = "Automático"
     return cfg
 
 
@@ -148,6 +152,7 @@ CRED_TARGET = "Jarvis/FreeLLMAPI" + ("-teste" if os.environ.get("JARVIS_HOME") e
 _adv = ctypes.WinDLL("advapi32", use_last_error=True)
 
 
+CODEX_TARGET = CRED_TARGET.replace("FreeLLMAPI", "Codex")
 GEMINI_TARGET = CRED_TARGET.replace("FreeLLMAPI", "Gemini")
 
 
@@ -267,16 +272,23 @@ def get_gemini_key():
         ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(clear.data))
 
 
+GEMINI_MODELOS = ("gemini-3-flash-preview", "gemini-flash-latest", "gemini-flash-lite-latest")
+
+
 def gemini_chat(key, mensagens, ferramentas):
     funcoes, schema, prompt = codex_cli.preparar(mensagens, ferramentas)
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": schema},
     }
-    result = http_json(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
-        body, {"x-goog-api-key": key}, timeout=40,
-    )
+    for i, modelo in enumerate(GEMINI_MODELOS):  # o "latest" às vezes fica fora do ar (503): passa pro próximo
+        try:
+            result = http_json(f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent",
+                               body, {"x-goog-api-key": key}, timeout=40)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code not in (404, 429, 500, 503) or i == len(GEMINI_MODELOS) - 1:
+                raise
     parts = result["candidates"][0]["content"]["parts"]
     reply = "".join(part.get("text", "") for part in parts if not part.get("thought"))
     return codex_cli.interpretar(json.loads(reply), funcoes)
@@ -457,7 +469,19 @@ TOOLS = [
      "parameters": {"type": "object", "properties": {}}},
     {"name": "remover_lembrete", "description": "Remove um lembrete agendado pelo título/trecho ou 'todos'.",
      "parameters": {"type": "object", "properties": {"termo": {"type": "string"}}, "required": ["termo"]}},
-    {"name": "ler_pagina", "description": "Lê o texto da página aberta no navegador (a aba da frente). Use para 'resume/lê a página que estou vendo'.",
+    {"name": "blender", "description": "Controla o Blender aberto: abrir (abre já conectado), cena (o que tem), criar (forma, cor, nome, posicao, tamanho), "
+     "cor, mover (posicao absoluta ou deslocar), girar (eixo, graus), escala (fator), renomear (novo_nome), apagar (pede confirmação), "
+     "desfazer, renderizar (imagem em Imagens), salvar (caminho opcional). 'objeto' vazio = o selecionado. Para 'cria um cubo vermelho' use criar com cor. "
+     "Cada pedido no Blender precisa de uma chamada nova (nunca responda 'feito' sem ela); para saber o que tem na cena, chame cena de novo: ela muda.",
+     "parameters": {"type": "object", "properties": {
+         "acao": {"type": "string", "enum": ["abrir", "cena", "criar", "cor", "mover", "girar", "escala", "renomear", "apagar", "desfazer", "renderizar", "salvar"]},
+         "objeto": {"type": "string"}, "forma": {"type": "string", "enum": ["cubo", "esfera", "cilindro", "cone", "plano", "rosca", "macaco"]},
+         "cor": {"type": "string", "description": "nome em português (vermelho, azul...) ou #RRGGBB"}, "nome": {"type": "string"},
+         "posicao": {"type": "array", "items": {"type": "number"}, "description": "[x, y, z]"},
+         "deslocar": {"type": "array", "items": {"type": "number"}, "description": "[dx, dy, dz]"},
+         "tamanho": {"type": "number"}, "eixo": {"type": "string", "enum": ["x", "y", "z"]}, "graus": {"type": "number"},
+         "fator": {"type": "number"}, "novo_nome": {"type": "string"}, "caminho": {"type": "string"}}, "required": ["acao"]}},
+    {"name": "ler_pagina","description": "Lê o texto da página aberta no navegador (a aba da frente). Use para 'resume/lê a página que estou vendo'.",
      "parameters": {"type": "object", "properties": {}}},
     {"name": "abrir_site","description": "Abre um site ou faz uma pesquisa no Google/YouTube no navegador.",
      "parameters": {"type": "object", "properties": {
@@ -757,6 +781,8 @@ class Agent:
         return "Mensagem encaminhada ao Outlook para envio."
 
     def t_abrir_programa(self, nome):
+        if norm(nome).strip() == "blender":  # abre já com o complemento do JARVIS ligado
+            return self.t_blender("abrir")
         target, label = find_program(nome)
         if not target:
             return f"Não achei um programa chamado “{nome}” no menu Iniciar."
@@ -967,6 +993,50 @@ class Agent:
         webbrowser.open(url)
         return f"Aberto no navegador: {a}."
 
+    def t_blender(self, acao, **params):
+        """Comandos fixos no Blender aberto. O resultado vem lido de volta da cena."""
+        import blender_cliente as bc
+        params = {k: v for k, v in params.items() if v not in (None, "", [])}
+        if acao == "abrir":
+            try:
+                cena = bc.enviar("cena", timeout=10)
+                self.blender_t = time.time()
+                return f"O Blender já está aberto e conectado. Cena: {len(cena['objetos'])} objeto(s)."
+            except bc.SemConexao:
+                pass
+            if any(pc.exe_de(h).lower() == "blender.exe" for h in pc.janelas()):
+                return ("O Blender já está aberto, mas sem o complemento do JARVIS. Feche ele e me peça “abre o Blender”, "
+                        "ou ative “JARVIS (controle por voz)” nas Preferências → Complementos.")
+            self.ui.progress("Abrindo o Blender com o controle do JARVIS…")
+            cena = bc.abrir()
+            self.blender_t = time.time()
+            return f"Blender aberto e conectado. A cena tem {len(cena['objetos'])} objeto(s): {', '.join(cena['objetos'])}."
+        if acao == "apagar" and not self.ui.ask(f"Apagar “{params.get('objeto') or 'o objeto selecionado'}” no Blender?"):
+            return "Não apaguei: você não confirmou."
+        if acao == "renderizar" and not params.get("caminho"):
+            params["caminho"] = str(Path.home() / "Pictures" / time.strftime("render_jarvis_%Y%m%d_%H%M%S.png"))  # nunca sobrescreve
+        if acao == "salvar" and params.get("caminho"):
+            p = Path(params["caminho"])
+            if not p.is_absolute():
+                p = Path.home() / "Documents" / p
+            p = p.with_suffix(".blend")
+            if p.exists() and not self.ui.ask(f"{p.name} já existe em {p.parent}. Substituir?"):
+                return "Não salvei: o arquivo já existe e você não confirmou a troca."
+            params["caminho"] = str(p)
+        try:
+            r = bc.enviar(acao, params, timeout=600 if acao == "renderizar" else 60)
+        except bc.SemConexao:
+            return "Não consegui falar com o Blender: ele não está aberto com o complemento do JARVIS. Diga “abre o Blender”."
+        except ValueError as e:
+            return f"O Blender recusou: {e}."
+        if acao in ("renderizar", "salvar") and r and not r.get("existe"):
+            return f"Mandei {acao}, mas o arquivo não apareceu: {r}."
+        self.blender_t = time.time()  # pedidos curtos ("apaga o Cube") passam a valer pro Blender por 30 min
+        if acao == "renderizar":
+            self.ui.action("Abrir render", r["imagem"])
+        self.ui.progress(f"Blender: {acao} feito.")
+        return f"Feito e conferido no Blender ({acao}): {json.dumps(r, ensure_ascii=False)}"
+
     def t_ler_pagina(self):
         """Texto da aba que está na frente no navegador usado por último (fica no PC)."""
         import tela
@@ -1092,7 +1162,9 @@ class Agent:
             with closing(self.banco_memoria()) as db:
                 linhas = [memoria.descrever(r) for r in memoria.buscar(db, m[1], 6)]
             return "Sobre isso eu tenho: " + "; ".join(linhas) if linhas else f"Não achei nada guardado sobre {m[1]}."
-        m = re.match(r"^(?:esquece|esqueca|apaga|apague)(?: (?:que|a lembranca|o que eu (?:disse|falei)))?(?: (?:sobre|de|do|da))? (.+)$", chave)
+        # "apaga o Cube" é pedido de ação; só "esquece …" ou "apaga a lembrança/o que eu disse …" mexe na memória
+        m = re.match(r"^(?:esquece|esqueca)(?: (?:que|a lembranca|o que eu (?:disse|falei)))?(?: (?:sobre|de|do|da))? (.+)$", chave) or \
+            re.match(r"^(?:apaga|apague) (?:a lembranca|o que eu (?:disse|falei))(?: (?:sobre|de|do|da))? (.+)$", chave)
         if m and m[1] not in ("tudo", "tudo que conversamos"):
             with closing(self.banco_memoria()) as db:
                 achadas = memoria.buscar(db, m[1], 1)
@@ -1176,8 +1248,12 @@ class Agent:
     def _loop(self, msgs, retry_call=None, modo=None):
         pergunta = next(m["content"] for m in reversed(msgs) if m["role"] == "user" and not m["content"].startswith("(verificação automática)"))
         cobrado, ultimo_erro, usou, tarefa = False, "", bool(retry_call), None
-        usar_local = bool(retry_call)
-        gemini_key = get_gemini_key() if not usar_local and self.cfg.get("usar_remoto") else ""
+        escolha = self.cfg.get("provedor", "Automático")
+        usar_local = bool(retry_call) or escolha == "Ollama"
+        gemini_key = get_gemini_key() if not usar_local and (escolha == "Gemini" or
+                     escolha == "Automático" and self.cfg.get("usar_remoto")) else ""
+        if escolha == "Gemini" and not usar_local and not gemini_key:
+            raise ModelDown("Configure a chave do Gemini para usar esse provedor.")
         for _ in range(10):
             self.check_cancel()
             if retry_call:
@@ -1189,15 +1265,19 @@ class Agent:
                             m = gemini_chat(gemini_key, msgs, TOOL_SPECS)
                         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
                             self.check_cancel()
+                            if escolha == "Gemini":
+                                raise ModelDown("O Gemini não respondeu. Confira a conexão, a chave e a cota do Google.")
                             self.ui.progress("Gemini indisponível. Tentando o Codex.")
                             gemini_key = ""
-                    if not usar_local and not gemini_key and not codex_cli.disponivel():
+                    if not usar_local and not gemini_key and escolha != "Codex" and not codex_cli.disponivel():
                         usar_local = True  # sem o Codex instalado: vai direto ao local, sem aviso a cada pedido
                     if not usar_local and not gemini_key:
                         try:
-                            m = codex_cli.responder(msgs, TOOL_SPECS)
+                            m = codex_cli.responder(msgs, TOOL_SPECS, get_key(CODEX_TARGET))
                         except codex_cli.Indisponivel as e:
                             self.check_cancel()
+                            if escolha == "Codex":
+                                raise ModelDown(f"Codex: {e}") from e
                             self.ui.progress(f"Codex indisponível ({e}). Continuando com {self.cfg['modelo_local']}.")
                             usar_local = True
                     if usar_local:
@@ -1313,8 +1393,57 @@ class Agent:
             return f"Abri {Path(aviso[0]).name}." if r.startswith("Aberto e conferido") else r
         return None
 
+    def fast_blender(self, text):
+        """Pedidos curtos do Blender sem passar pelo modelo (ele às vezes respondia 'feito' sem mandar nada)."""
+        n = re.sub(r"^jarvis[, ]+", "", norm(text).strip(" .!?"))
+        recente = time.time() - getattr(self, "blender_t", 0) < 1800
+        if "blender" not in n and not recente or re.search(r"\b(?:arquivo|pasta|lembranca|mensagem|whats)", n):
+            return None
+        n = re.sub(r"\s+(?:no|do|pelo) blender$", "", n)
+        if re.search(r"\b(?:o que (?:tem|ha)|quais (?:sao )?os objetos|lista(?:r)? os objetos)\b.*\bcena\b", n):
+            r = self.t_blender("cena")
+            if not r.startswith("Feito"):
+                return r
+            cena = json.loads(r.split(": ", 1)[1])
+            return f"Na cena tem {len(cena['objetos'])} objeto(s): " + "; ".join(cena["objetos"]) + "."
+        cor = lambda c: {"vermelha": "vermelho", "amarela": "amarelo", "branca": "branco", "preta": "preto", "roxa": "roxo",
+                         "dourada": "dourado"}.get(c, c)
+        m = re.fullmatch(r"(?:cria|crie|adiciona|adicione|coloca|coloque|bota|faz|faca) (?:um|uma)(?: nov[oa])? "
+                         r"(cubo|esfera|cilindro|cone|plano|rosca|macaco)(?: (\w+))?(?: (?:chamad[oa]|com o nome) (.+))?", n)
+        if m and (not m.group(2) or cor(m.group(2)) in ("vermelho", "verde", "azul", "amarelo", "laranja", "roxo", "rosa",
+                                                          "branco", "preto", "cinza", "marrom", "dourado")):
+            nome = re.search(r"(?:chamad[oa]|com o nome) (.+?)[.!?]*$", text, re.I)  # nome como foi dito, com maiúsculas
+            r = self.t_blender("criar", forma=m.group(1), cor=cor(m.group(2)) if m.group(2) else None, nome=nome[1] if nome else None)
+            if not r.startswith("Feito"):
+                return r
+            criado = json.loads(r.split(": ", 1)[1])["criado"]
+            aviso = f" (o nome {nome[1]} já existia, então o Blender chamou de {criado.split(' ')[0]})" if nome and not criado.startswith(nome[1] + " ") else ""
+            return f"Criei {criado}{aviso}."
+        m = re.fullmatch(r"(?:pinta|pinte|deixa|deixe|muda a cor d[oa]|troca a cor d[oa]) (?:o |a )?(.+?) (?:de|para|pra) (\w+)", n)
+        if m:
+            r = self.t_blender("cor", objeto=m.group(1), cor=cor(m.group(2)))
+            return f"Pintei {json.loads(r.split(': ', 1)[1])['objeto']} de {cor(m.group(2))}." if r.startswith("Feito") else r
+        m = re.fullmatch(r"(?:apaga|apague|deleta|delete|remove|remova|exclui|exclua)(?: (?:o|a))?(?: objeto)? (.+)", n)
+        if m:
+            obj = re.sub(r"^(?:o|a) ", "", m.group(1))
+            r = self.t_blender("apagar", objeto=obj)
+            return f"Apaguei {json.loads(r.split(': ', 1)[1])['apagado']} no Blender." if r.startswith("Feito") else r
+        if re.fullmatch(r"(?:renderiza|renderize|renderizar|faz um render|tira um render)(?: (?:a|essa|esta) cena)?(?: do blender)?", n):
+            self.ui.progress("Renderizando no Blender…")
+            r = self.t_blender("renderizar")
+            return f"Renderizei. A imagem ficou em {json.loads(r.split(': ', 1)[1])['imagem']}." if r.startswith("Feito") else r
+        if re.fullmatch(r"(?:desfaz|desfaca|desfazer)(?: (?:isso|a ultima|o ultimo))?|volta o que (?:voce )?fez", n):
+            r = self.t_blender("desfazer")
+            return "Desfiz a última mudança no Blender." if r.startswith("Feito") and '"desfeito": true' in r else \
+                ("O Blender não tinha o que desfazer." if r.startswith("Feito") else r)
+        m = re.fullmatch(r"(?:salva|salve|salvar)(?: o)?(?: (?:arquivo|projeto|blender))?(?: como (.+))?", n)
+        if m:
+            r = self.t_blender("salvar", caminho=m.group(1))
+            return f"Salvei em {json.loads(r.split(': ', 1)[1])['salvo']}." if r.startswith("Feito") else r
+        return None
+
     def fast_path(self, text):
-        r = self.comando_avisos(text)
+        r = self.comando_avisos(text) or self.fast_blender(text)
         if r:
             return r
         if re.search(r"\bo ?que\b.*\b(?:tela|aberto|aberta|abertos)\b", norm(text)):
@@ -1428,7 +1557,9 @@ def _fast_pc(self, text):
 Agent.fast_pc = _fast_pc
 
 
-FEITO = re.compile(r"\b(abert[oa]s?|fechad[oa]s?|iniciad[oa]|configurad[oa]|agendad[oa]|tocando|pausad[oa]|ajustad[oa]|enviad[oa]|lembrete (?:criado|definido|configurado)|lembrei que|vou te lembrar|troquei|enviei|mandei|cliquei|escrevi|salvei|apaguei|abri)\b")  # dito sem ferramenta = inventado
+FEITO = re.compile(r"\b(abert[oa]s?|fechad[oa]s?|iniciad[oa]|configurad[oa]|agendad[oa]|tocando|pausad[oa]|ajustad[oa]|enviad[oa]|lembrete (?:criado|definido|configurado)|lembrei que|vou te lembrar|troquei|enviei|mandei|cliquei|escrevi|salvei|apaguei|abri"
+                   r"|(?:criad|movid|girad|renderizad|apagad|removid|mudad|trocad|pintad|renomead|redimensionad|aumentad|diminuid)[oa]s?"
+                   r"|criei|movi|girei|renderizei|pintei|renomeei|coloquei)\b")  # dito sem ferramenta = inventado
 NAVEGADORES = {"msedge.exe", "chrome.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe"}
 FALHA = ("Parei", "ERRO", "Não ", "FALHOU", "Mandei abrir", "Tentei")  # começo das saídas de ferramenta que falharam
 SO_LEITURA = {"buscar_arquivos", "ler_arquivo", "ver_tela", "ler_pagina", "listar_lembretes"}  # não viram "ação concluída" na memória

@@ -154,7 +154,7 @@ class App:
                                   padx=10, pady=3, highlightthickness=1, highlightbackground=LINE)
         self.state_lbl.pack(side="left", padx=12)
         self._btn(top, "Configurações", self.open_settings).pack(side="right")
-        motor = "Codex CLI" if self.cfg.get("assistente") == "Codex CLI" else self.cfg.get("modelo_local", "local")
+        motor = self.cfg["provedor"]
         self.motor_lbl = tk.Label(top, text=motor, fg=DIM, bg=PANEL, font=("Segoe UI", 9),
                                   padx=8, pady=3, highlightthickness=1, highlightbackground=LINE)
         self.motor_lbl.pack(side="right", padx=(0, 8))
@@ -198,8 +198,8 @@ class App:
         tk.Label(sys_hdr, text="SYS MONITOR", fg=DIM, bg=PANEL_ALT, font=("Segoe UI Semibold", 8), anchor="w").pack(side="left", padx=10, pady=6)
         tk.Label(sys_hdr, text="● ONLINE", fg=GREEN, bg=PANEL_ALT, font=("Segoe UI Semibold", 8)).pack(side="right", padx=10, pady=6)
         tk.Frame(self.sys_panel, bg=LINE, height=1).pack(fill="x")
-        motor_ini = "Codex CLI" if self.cfg.get("assistente") == "Codex CLI" else self.cfg.get("modelo_local", "local")
-        conn_ini = "FreeLLMAPI" if (core.get_key() and self.cfg.get("usar_remoto")) else "Local"
+        motor_ini = self.cfg["provedor"]
+        conn_ini = "Aguardando"
         self.sys_model_lbl = tk.Label(self.sys_panel, text=f"MOD  {motor_ini[:18]}", fg=CYAN, bg=PANEL, font=("Consolas", 8), anchor="w")
         self.sys_model_lbl.pack(fill="x", padx=10, pady=(8, 1))
         self.sys_conn_lbl = tk.Label(self.sys_panel, text=f"CON  {conn_ini}", fg=DIM, bg=PANEL, font=("Consolas", 8), anchor="w")
@@ -718,6 +718,10 @@ class App:
         return f
 
     def write_log(self, t):
+        if t.startswith("[provedor] "):
+            nome = t[len("[provedor] "):].split()[0]
+            self.sys_model_lbl.config(text="MOD  " + nome)
+            self.sys_conn_lbl.config(text="CON  " + ("Local" if nome == "Ollama" else "Online"))
         core.APP_DIR.mkdir(parents=True, exist_ok=True)
         with open(LOG, "a", encoding="utf-8") as fh:
             fh.write(time.strftime("%H:%M:%S ") + t + "\n")
@@ -1368,10 +1372,7 @@ Fala nova: “{t}”"""}]
 
     # ---------- inicialização ----------
     def startup(self):
-        remote = "FreeLLMAPI configurado" if core.get_key() and self.cfg.get("usar_remoto") else "sem FreeLLMAPI (tudo local)"
-        ordem = (["Gemini"] if self.cfg.get("usar_remoto") and core.get_gemini_key() else []) + \
-            (["Codex"] if core.codex_cli.disponivel() else []) + [self.cfg["modelo_local"] + " (local)"]
-        self.say("Oi! Tô pronto. Quem responde: " + ", depois ".join(ordem) + ".", "prog")
+        self.say("Oi! Quem responde: " + self.cfg["provedor"] + ".", "prog")
         self.write_log(f"[config em uso] envio após {self.mic.espera_s:g} s de silêncio; conversa aberta por "
                        f"{self.cfg.get('conversa_s', 180)} s; voz {self.falante.voz_nome}; Whisper {self.cfg.get('whisper_modelo')}")
         def aquecer_voz():
@@ -1382,6 +1383,8 @@ Fala nova: “{t}”"""}]
         threading.Thread(target=aquecer_voz, daemon=True).start()
         def aquecer():  # deixa Ollama, modelo e Whisper prontos em segundo plano, sem travar nada
             try:
+                if self.cfg["provedor"] in ("Gemini", "Codex"):
+                    return
                 err = self.need_model()
                 if err:
                     self.q.put((None, "call", lambda: self.say(err, "warn")))
@@ -1644,6 +1647,15 @@ Fala nova: “{t}”"""}]
                          highlightthickness=1, highlightbackground=LINE, highlightcolor=CYAN)
             e.insert(0, self.cfg.get(key, "") if value is None else value)
             e.pack(fill="x", padx=14, ipady=4); sw[key] = e
+        lab("Quem responde?  •  Automático usa Gemini → Codex → Ollama")
+        provedor = ttk.Combobox(body, values=core.PROVEDORES, state="readonly")
+        provedor.set(self.cfg["provedor"])
+        provedor.pack(fill="x", padx=14)
+        field("Codex — chave OpenAI opcional (vazio mantém a credencial atual)", "codex_key", show="*", value="")
+        usar_login = tk.BooleanVar(value=False)
+        tk.Checkbutton(body, text="Remover a chave do Codex salva no Jarvis", variable=usar_login,
+                       bg=BG, fg=FG, selectcolor=PANEL).pack(anchor="w", padx=14)
+        field("Gemini — chave Google (vazio mantém a atual)", "gemini_key", show="*", value="")
         field("FreeLLMAPI — endereço (OpenAI-compatível)", "remoto_url")
         field("FreeLLMAPI — modelo (ex.: auto, auto:smart, gemini-2.5-flash)", "remoto_modelo")
         tem_chave = bool(core.get_key())
@@ -1742,7 +1754,7 @@ Fala nova: “{t}”"""}]
                 elif not v.get() and tem:
                     pastas[:] = [p for p in pastas if Path(p["caminho"]).resolve() != c.resolve()]
             novo = dict(self.cfg)
-            novo.pop("assistente", None)  # o Codex saiu: o cérebro é sempre o modelo local do Ollama
+            novo["provedor"] = provedor.get()
             for k in ("remoto_url", "remoto_modelo", "modelo_local"):
                 novo[k] = sw[k].get().strip()
             novo["atalho"] = sw["atalho"].get().strip().lower() or "ctrl+alt+j"
@@ -1794,6 +1806,12 @@ Fala nova: “{t}”"""}]
             if novo["remoto_url"] and not novo["remoto_url"].startswith(("http://", "https://")):
                 return msg("Endereço do FreeLLMAPI inválido: precisa começar com http:// ou https://", AMBER)
             try:
+                if sw["codex_key"].get().strip():
+                    core.set_key(sw["codex_key"].get().strip(), core.CODEX_TARGET)
+                elif usar_login.get():
+                    core.set_key("", core.CODEX_TARGET)
+                if sw["gemini_key"].get().strip():
+                    core.set_key(sw["gemini_key"].get().strip(), core.GEMINI_TARGET)
                 core.save_config(novo)
                 chave = sw["chave"].get().strip()
                 if chave:
@@ -1806,6 +1824,9 @@ Fala nova: “{t}”"""}]
                 self.write_log(f"[config] falha ao salvar: {e}")
                 return msg(f"Não consegui salvar: {e}", AMBER)  # janela continua aberta, campos preservados
             self.cfg.clear(); self.cfg.update(novo)  # o agente usa o mesmo dicionário
+            self.motor_lbl.config(text=novo["provedor"])
+            self.sys_model_lbl.config(text="MOD  " + novo["provedor"])
+            self.sys_conn_lbl.config(text="CON  Aguardando")
             self.falante.voz_nome = novo["voz"]
             self.mic.espera_s = novo["espera_s"]
             if novo["atalho"] != getattr(self, "_atalho_ativo", None):
@@ -1822,7 +1843,7 @@ Fala nova: “{t}”"""}]
         def cancelar():
             parar_mic(); w.destroy()
         w.protocol("WM_DELETE_WINDOW", cancelar)
-        test_btn = self._btn(btns, "Testar conexão", testar); test_btn.pack(side="left", padx=4)
+        test_btn = self._btn(btns, "Testar FreeLLMAPI", testar); test_btn.pack(side="left", padx=4)
         self._btn(btns, "Salvar", salvar, fg=BG, bg=CYAN).pack(side="right", padx=4)
         self._btn(btns, "Cancelar", cancelar).pack(side="right", padx=4)
 

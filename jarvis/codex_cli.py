@@ -48,7 +48,7 @@ def disponivel():
     return _comando() is not None
 
 
-def responder(mensagens, ferramentas):
+def responder(mensagens, ferramentas, api_key=""):
     comando = _comando()
     if not comando:
         raise Indisponivel("CLI ausente")
@@ -57,17 +57,26 @@ def responder(mensagens, ferramentas):
         pasta = Path(work)
         (pasta/"schema.json").write_text(json.dumps(schema),"utf8")
         env = os.environ.copy()
-        for chave in ("OPENAI_API_KEY","CODEX_API_KEY"):
-            env.pop(chave,None)
+        chave = api_key or env.get("CODEX_API_KEY") or env.get("OPENAI_API_KEY")
+        if chave:
+            env["CODEX_API_KEY"] = chave
         args = comando + ["exec","--ephemeral","--ignore-user-config","--skip-git-repo-check",
                           "--sandbox","read-only","--disable","shell_tool","--disable","plugins",
-                          "-c",'forced_login_method="chatgpt"',"--output-schema","schema.json",
+                          "--output-schema","schema.json",
                           "--output-last-message","resposta.json","-"]
         try:
             proc = subprocess.run(args,input=prompt,encoding="utf8",errors="replace",capture_output=True,
                                   cwd=work,env=env,timeout=55,creationflags=subprocess.CREATE_NO_WINDOW)
             if proc.returncode:
-                raise Indisponivel("CLI indisponível nesta sessão")
+                erro = proc.stderr.lower()
+                if any(t in erro for t in ("401", "unauthorized", "invalid_api_key", "not logged in")):
+                    raise Indisponivel("autenticação recusada. Confira a chave OpenAI ou execute codex login.")
+                if any(t in erro for t in ("429", "quota", "usage limit")):
+                    raise Indisponivel("limite de uso atingido. Confira a cota da conta.")
+                if "os error 5" in erro and "failed to initialize" in erro:
+                    raise Indisponivel("o Windows negou acesso ao iniciar o Codex. Verifique as permissões da pasta do Codex.")
+                raise Indisponivel(f"falha do CLI (código {proc.returncode}). Confira a conexão e o login.")
+
             r = json.loads((pasta/"resposta.json").read_text("utf8"))
             return interpretar(r, funcoes)
         except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
