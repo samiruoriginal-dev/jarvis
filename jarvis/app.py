@@ -142,7 +142,7 @@ class App:
                                   padx=10, pady=3, highlightthickness=1, highlightbackground=LINE)
         self.state_lbl.pack(side="left", padx=12)
         self._btn(top, "Configurações", self.open_settings).pack(side="right")
-        motor = "Codex CLI" if self.cfg.get("assistente") == "Codex CLI" else self.cfg.get("modelo_local", "local")
+        motor = self.cfg.get("modelo_local", "local")
         self.motor_lbl = tk.Label(top, text=motor, fg=DIM, bg=PANEL, font=("Segoe UI", 9),
                                   padx=8, pady=3, highlightthickness=1, highlightbackground=LINE)
         self.motor_lbl.pack(side="right", padx=(0, 8))
@@ -399,12 +399,6 @@ class App:
 
     def need_model(self):
         """Roda na thread de trabalho. Liga o Ollama se precisar; devolve '' ou o problema."""
-        if self.cfg.get("assistente") == "Codex CLI":
-            try:
-                core.codex_cli.comando()
-                return ""
-            except RuntimeError as e:
-                return str(e)
         with self.ollama_lock:
             err = core.ollama_ok(self.cfg)
             if err and "desligado" in err:
@@ -451,8 +445,14 @@ class App:
 
     def say(self, text, tag="bot"):
         self.chat.configure(state="normal")
-        prefix = {"user": "Você: ", "bot": "JARVIS: "}.get(tag, "")
-        self.chat.insert("end", prefix + text + "\n", tag)
+        if tag == "user":
+            self.chat.insert("end", "Você\n", "user_lbl")
+            self.chat.insert("end", text + "\n", "user")
+        elif tag == "bot":
+            self.chat.insert("end", "J.A.R.V.I.S.\n", "bot_lbl")
+            self.chat.insert("end", text + "\n", "bot")
+        else:
+            self.chat.insert("end", text + "\n", tag)
         self.chat.configure(state="disabled"); self.chat.see("end")
         self.transcript.append(f"[{tag}] {text}")
         self.write_log(f"[{tag}] {text}")
@@ -508,10 +508,12 @@ class App:
 
     # ---------- envio ----------
     def send(self, text=None, via_voz=False):
+        if text is None and self._has_placeholder:
+            return
         text = (text if text is not None else self.entry.get()).strip()
         if not text:
             return
-        if text == self.entry.get().strip():
+        if not self._has_placeholder and text == self.entry.get().strip():
             self.entry.delete(0, "end")
         if self.busy:  # nunca descarta: guarda e pergunta o que fazer
             self.pending_text, self.pending_voz = text, via_voz
@@ -1028,28 +1030,139 @@ Fala nova: “{t}”"""}]
             ("Pode falar" if time.time() < self.janela_ate else "Ouvindo…")
         self.mini_lbl.config(text="● " + txt[:60], fg=CYAN if self.state != "falando" else FG)
 
+    # ---------- tela de carregamento (splash) ----------
+    def _build_splash(self):
+        self._splash_t0 = time.time()
+        self._splash_prog = 0.0
+        self.splash = tk.Frame(self.root, bg=BG)
+        self.splash.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self.splash_cv = tk.Canvas(self.splash, bg=BG, highlightthickness=0)
+        self.splash_cv.pack(fill="both", expand=True)
+        self.splash_cv.bind("<Button-1>", lambda e: self._close_splash())
+        self.root.bind("<Escape>", self._splash_esc, add="+")
+        self._tick_splash()
+
+    def _splash_esc(self, _=None):
+        if not self._boot_done:
+            self._close_splash()
+
+    def _tick_splash(self):
+        if self._boot_done or not getattr(self, "splash", None):
+            return
+        cv = self.splash_cv
+        w, h = cv.winfo_width(), cv.winfo_height()
+        t = time.time() - self._splash_t0
+        prontos = sum(1 for v in self._boot_steps.values() if v)
+        alvo = min(1.0, 0.18 + (prontos / 3) * 0.72 + min(0.10, t * 0.04))
+        if prontos == 3 and t >= 1.1:
+            alvo = 1.0
+        elif t >= 3.2:
+            alvo = 1.0
+        self._splash_prog += (alvo - self._splash_prog) * 0.18
+        if self._splash_prog > 0.985 and (prontos == 3 or t >= 3.2):
+            return self._close_splash()
+        if w >= 40 and h >= 40:
+            cv.delete("all")
+            cx, cy = w / 2, h * 0.40
+            R = max(46, min(w, h) * 0.13)
+            # retícula angular
+            for deg in range(0, 360, 15):
+                a = math.radians(deg + t * 22)
+                r0, r1 = R * 1.18, R * (1.28 if deg % 45 == 0 else 1.22)
+                cv.create_line(cx + r0 * math.cos(a), cy + r0 * math.sin(a),
+                               cx + r1 * math.cos(a), cy + r1 * math.sin(a),
+                               fill=CYAN_D if deg % 45 else CYAN, width=1.5 if deg % 45 == 0 else 1)
+            # anéis girando
+            for i, f in enumerate((1.05, 0.84, 0.62)):
+                r = R * f
+                cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=LINE, width=1)
+                ang = (t * (45 + 18 * i) * (-1 if i % 2 else 1)) % 360
+                for k in range(3):
+                    cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=ang + k * 120, extent=48,
+                                  style="arc", outline=CYAN if i != 1 else CYAN_D, width=2)
+            pulso = 0.5 + 0.5 * math.sin(t * 4)
+            rc = R * (0.34 + 0.03 * pulso)
+            cv.create_oval(cx - rc, cy - rc, cx + rc, cy + rc, fill=PANEL_ALT, outline=CYAN, width=2)
+            cv.create_text(cx, cy, text="J", fill=CYAN, font=("Segoe UI Semibold", max(14, int(R * 0.34))))
+
+            # título e subtítulo
+            cv.create_text(cx, cy + R * 1.65, text="J.A.R.V.I.S.", fill=FG, font=("Segoe UI Semibold", self.px(20)))
+            status_txt = (
+                "Inicializando sistemas neurais..." if not self._boot_steps["voz"] else
+                "Carregando reconhecimento de voz..." if not self._boot_steps["whisper"] else
+                "Conectando motor de inteligência..." if not self._boot_steps["modelo"] else
+                "Sistemas operacionais. Às ordens."
+            )
+            if t >= 2.6 and prontos < 3:
+                status_txt = "Finalizando carregamento em segundo plano..."
+            cv.create_text(cx, cy + R * 2.02, text=status_txt, fill=CYAN, font=("Segoe UI", self.px(10)))
+
+            # barra de progresso
+            bw = min(self.px(320), w * 0.62)
+            bx0, bx1 = cx - bw / 2, cx + bw / 2
+            by = cy + R * 2.35
+            bh = self.px(6)
+            cv.create_rectangle(bx0, by, bx1, by + bh, fill=PANEL, outline=LINE)
+            cv.create_rectangle(bx0 + 1, by + 1, bx0 + max(4, (bw - 2) * self._splash_prog), by + bh - 1,
+                                fill=CYAN, outline="")
+
+            # checklist discreta de subsistemas
+            items = [
+                ("Voz Neural (Piper)", self._boot_steps["voz"]),
+                ("Microfone (Whisper)", self._boot_steps["whisper"]),
+                ("Modelo de IA", self._boot_steps["modelo"]),
+            ]
+            iy = by + self.px(24)
+            for label, ok in items:
+                dot = "●" if ok else "○"
+                col = GREEN if ok else DIM
+                cv.create_text(cx, iy, text=f"{dot}  {label}", fill=col, font=("Segoe UI", self.px(9)))
+                iy += self.px(18)
+            cv.create_text(cx, h - self.px(22), text="Clique ou pressione Esc para pular", fill=DIM, font=("Segoe UI", self.px(8)))
+        self.root.after(30, self._tick_splash)
+
+    def _close_splash(self):
+        if self._boot_done:
+            return
+        self._boot_done = True
+        if getattr(self, "splash", None):
+            self.splash.destroy()
+            self.splash = None
+        self.entry.focus()
+
     # ---------- inicialização ----------
     def startup(self):
         remote = "FreeLLMAPI configurado" if core.get_key() and self.cfg.get("usar_remoto") else "sem FreeLLMAPI (tudo local)"
-        motor = "Codex CLI (ChatGPT)" if self.cfg.get("assistente") == "Codex CLI" else self.cfg["modelo_local"]
+        motor = self.cfg["modelo_local"]
         self.say(f"Às ordens. Assistente: {motor}.", "prog")
-        threading.Thread(target=self.falante.aquecer, daemon=True).start()
+        def aquecer_voz():
+            try:
+                self.falante.aquecer()
+            finally:
+                self._boot_steps["voz"] = True
+        threading.Thread(target=aquecer_voz, daemon=True).start()
         def aquecer():  # deixa Ollama, modelo e Whisper prontos em segundo plano, sem travar nada
-            err = self.need_model()
-            if err:
-                self.q.put((None, "call", lambda: self.say(err, "warn")))
-            elif self.cfg.get("assistente") != "Codex CLI":
-                try:
-                    core.http_json(self.cfg["ollama_url"] + "/api/generate", {"model": self.cfg["modelo_local"], "keep_alive": core.MANTER,
-                                                                                  "options": {"num_ctx": core.NUM_CTX}}, timeout=120)
-                except Exception:
-                    pass
+            try:
+                err = self.need_model()
+                if err:
+                    self.q.put((None, "call", lambda: self.say(err, "warn")))
+                else:
+                    try:
+                        core.http_json(self.cfg["ollama_url"] + "/api/generate", {"model": self.cfg["modelo_local"], "keep_alive": core.MANTER,
+                                                                                      "options": {"num_ctx": core.NUM_CTX}}, timeout=120)
+                    except Exception:
+                        pass
+            finally:
+                self._boot_steps["modelo"] = True
         def whisper():
-            if not self.mic.disponivel():
-                try:
-                    self.mic.carregar()
-                except Exception as e:
-                    self.write_log(f"[whisper] {e}")
+            try:
+                if not self.mic.disponivel():
+                    try:
+                        self.mic.carregar()
+                    except Exception as e:
+                        self.write_log(f"[whisper] {e}")
+            finally:
+                self._boot_steps["whisper"] = True
         threading.Thread(target=aquecer, daemon=True).start()
         threading.Thread(target=whisper, daemon=True).start()
         self.criar_painel()
@@ -1198,11 +1311,12 @@ Fala nova: “{t}”"""}]
                     self.root.after(50, esperar)
             return self.root.after(200, esperar)
         if cmd == "@solto":  # envia e já segue o roteiro, sem esperar a resposta
-            self.entry.insert(0, arg); self.send()
+            self._entry_focus_in(); self.entry.insert(0, arg); self.send()
             return nxt(100)
         if cmd == "@fim":
             Path(self.roteiro["saida"]).write_text("\n".join(self.transcript), "utf-8")
             return self.root.after(800, self.sair)
+        self._entry_focus_in()  # tira o texto de exemplo da caixa antes de digitar
         self.entry.insert(0, item)
         self.send()
 
@@ -1353,10 +1467,6 @@ Fala nova: “{t}”"""}]
         auto = tk.BooleanVar(value=self.cfg.get("parar_sozinho", True)); sw["parar_sozinho"] = auto
         escuta = tk.BooleanVar(value=self.cfg.get("atender_jarvis", False)); sw["atender_jarvis"] = escuta
         field("Atalho global (começa a ouvir; enquanto falo ou trabalho, interrompe)", "atalho", value=self.cfg.get("atalho") or "ctrl+alt+j")
-        lab("Assistente de conversa")
-        motor = ttk.Combobox(body, values=["Codex CLI", "Ollama"], state="readonly")
-        motor.set(self.cfg.get("assistente", "Codex CLI"))
-        motor.pack(fill="x", padx=14)
         lab("Voz do JARVIS")
         nomes = voz.vozes()
         vz = ttk.Combobox(body, values=nomes, state="readonly"); sw["voz"] = vz
@@ -1380,7 +1490,7 @@ Fala nova: “{t}”"""}]
                 elif not v.get() and tem:
                     pastas[:] = [p for p in pastas if Path(p["caminho"]).resolve() != c.resolve()]
             novo = dict(self.cfg)
-            novo["assistente"] = motor.get()
+            novo.pop("assistente", None)  # o Codex saiu: o cérebro é sempre o modelo local do Ollama
             for k in ("remoto_url", "remoto_modelo", "modelo_local"):
                 novo[k] = sw[k].get().strip()
             novo["atalho"] = sw["atalho"].get().strip().lower() or "ctrl+alt+j"

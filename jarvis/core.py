@@ -2,7 +2,6 @@
 import ctypes, ctypes.wintypes as w, difflib, json, os, re, shutil, subprocess, threading, time, unicodedata, urllib.request, urllib.error
 from pathlib import Path
 import pc
-import codex_cli
 import sqlite3
 from contextlib import closing
 from urllib.parse import quote, urlencode
@@ -11,7 +10,6 @@ APP_DIR = Path(os.environ.get("JARVIS_HOME") or Path(os.environ.get("APPDATA", P
 DRAFTS = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Jarvis" / "rascunhos"
 CONFIG_FILE = APP_DIR / "config.json"
 DEFAULT_CONFIG = {
-    "assistente": "Codex CLI",
     "ollama_url": "http://127.0.0.1:11434",
     "modelo_local": "qwen3:14b",
     "remoto_url": "http://localhost:3001/v1",
@@ -835,16 +833,7 @@ class Agent:
                 calls, retry_call = [retry_call], None
             else:
                 try:
-                    m = None
-                    if self.cfg.get("assistente") == "Codex CLI" and time.time() > getattr(self, "sem_codex_ate", 0):
-                        try:
-                            m = codex_cli.conversar(msgs, TOOL_SPECS)
-                        except (OSError, RuntimeError, ValueError) as e:  # limite de uso, sem internet: não deixa o JARVIS mudo
-                            self.sem_codex_ate = time.time() + 1800
-                            self.ui.log(f"[codex indisponível] {e}")
-                            self.ui.progress("O Codex não respondeu; usando o modelo local por 30 min.")
-                    if m is None:
-                        m = local_chat(self.cfg, msgs, TOOL_SPECS)
+                    m = local_chat(self.cfg, msgs, TOOL_SPECS)
                 except (urllib.error.URLError, OSError) as e:
                     raise ModelDown(f"O modelo local parou de responder ({e}). Confira se o Ollama está aberto.")
                 self.check_cancel()
@@ -874,10 +863,7 @@ class Agent:
                 if modo and fn == "gerar_documento":
                     args["_modo"], modo = modo, None
                 try:
-                    if fn == "ler_arquivo" and self.cfg.get("assistente") == "Codex CLI" and not self.ui.ask(f"Compartilhar o conteúdo de {args.get('caminho', 'este arquivo')} com o Codex nesta conversa?"):
-                        out = "Leitura cancelada pelo usuário."
-                    else:
-                        out = getattr(self, "t_" + fn)(**args)
+                    out = getattr(self, "t_" + fn)(**args)
                 except RemoteDown as e:
                     self.pending = (msgs, c)
                     raise
