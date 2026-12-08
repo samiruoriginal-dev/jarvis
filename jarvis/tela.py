@@ -1,11 +1,11 @@
 """“O que está aberto na minha tela?”: janela ativa, controles acessíveis, OCR do Windows e, só com sua autorização,
 um modelo de visão. A captura fica só na memória (o PNG temporário do OCR é apagado na hora) e nunca vai para a memória."""
-import base64, io, os, re, subprocess, tempfile, threading
+import base64, io, os, re, subprocess, tempfile, threading, time
 from pathlib import Path
 import pc
 
-IMAGEM = re.compile(r"\b(imagem|imagens|foto|figura|desenho|jogo|game|video|vídeo|cor|cores|personagem|mapa|gráfico|grafico|"
-                    r"aparecendo|aparece|mostrando)\b", re.I)
+IMAGEM = re.compile(r"\b(imagem|imagens|foto|figura|desenho|jogo|game|video|vídeo|cor|cores|personagem|mapa|gráfico|grafico)\b", re.I)
+VAGO = re.compile(r"\b(aparecendo|aparece|mostrando)\b", re.I)  # só pede imagem quando a janela tem pouco texto
 TIPOS = {"TextControl", "ButtonControl", "EditControl", "DocumentControl", "TabItemControl", "ListItemControl",
          "HyperlinkControl", "MenuItemControl", "TreeItemControl", "HeaderItemControl", "DataItemControl"}
 RUIDO = {"sistema", "minimizar", "maximizar", "restaurar", "fechar", "system", "minimize", "maximize", "restore", "close"}
@@ -32,6 +32,44 @@ def controles(h, limite=120, nos=2500):
             vistos.add(t.casefold())
             out.append(t)
     return out
+
+
+def texto_principal(h, limite=4000):
+    """O texto do documento/campo principal (editor, página do navegador), separado de abas, menus e botões."""
+    import uiautomation as auto
+    def ler(c):
+        for f in (lambda: c.GetTextPattern().DocumentRange.GetText(limite), lambda: c.GetValuePattern().Value):
+            try:
+                t = (f() or "").strip()
+                if t:
+                    return re.sub(r"\s+", " ", t)[:limite]
+            except Exception:
+                pass
+        return ""
+    titulo = pc.titulo(h)
+    for tentativa in range(5):  # Edge/Chrome só expõem a página alguns segundos depois da primeira consulta
+        try:
+            cands = [(c, c.ControlTypeName, c.Name) for c, _ in auto.WalkControl(auto.ControlFromHandle(h), maxDepth=30)
+                     if c.ControlTypeName in ("DocumentControl", "EditControl")]
+            # navegador: a página é o documento com o nome da aba (o resto é a interface do Edge); editor: o maior texto
+            pagina = [c for c, tipo, nome in cands if tipo == "DocumentControl" and nome and nome in titulo]
+            docs = [c for c, tipo, _ in cands if tipo == "DocumentControl"]
+            textos = [t for t in map(ler, pagina or docs) if t]
+            if not textos and (not docs or tentativa == 4):  # campo de texto (ex.: barra de endereço) só em último caso
+                textos = [t for t in map(ler, [c for c, tipo, _ in cands if tipo == "EditControl"]) if t]
+            if pagina and textos:
+                botoes = list(dict.fromkeys(c.Name.strip() for c, _ in auto.WalkControl(pagina[0], maxDepth=25)
+                                            if c.ControlTypeName in ("ButtonControl", "HyperlinkControl") and (c.Name or "").strip()))
+                if botoes:
+                    textos = [max(textos, key=len) + " || Botões e links da página: " + " | ".join(botoes[:30])]
+        except Exception:  # o navegador reconstrói a árvore de acessibilidade enquanto lemos
+            cands, textos = [(None, "DocumentControl", "")], []
+        if textos:
+            return max(textos, key=len)
+        if not any(tipo == "DocumentControl" for _, tipo, _ in cands):
+            break  # sem documento (jogo, vídeo): não adianta esperar
+        time.sleep(0.8)
+    return ""
 
 
 def captura(h):
@@ -116,7 +154,7 @@ def visao(cfg, img, pergunta):
     return texto, None
 
 
-def ver(h, pergunta, cfg, perguntar_envio):
+def ver(h, pergunta, cfg, perguntar_envio, avisar=lambda s: None):
     """Relatório para o JARVIS: diz de onde veio cada coisa (título, acessibilidade, OCR, visão)."""
     if not h:
         return "Não há nenhuma janela de programa aberta além do JARVIS."
@@ -125,14 +163,22 @@ def ver(h, pergunta, cfg, perguntar_envio):
     if outras:
         partes.append("Outras janelas abertas: " + "; ".join(outras) + ".")
     try:
-        nomes = controles(h)
+        principal = texto_principal(h)
+    except Exception:
+        principal = ""
+    if principal:
+        partes.append("Conteúdo principal da janela (documento ou página aberta, pela acessibilidade): " + principal[:2500])
+    try:  # com o conteúdo em mãos, a barra do programa (botões do Edge, abas) só confunde
+        nomes = [] if principal else controles(h)
     except Exception:
         nomes = []
     if nomes:
-        partes.append("Controles e textos legíveis (acessibilidade): " + " | ".join(nomes)[:1500])
-    quer_imagem = bool(IMAGEM.search(pergunta or ""))
+        partes.append("Abas, menus e botões da janela (acessibilidade; não são o conteúdo): " + " | ".join(nomes)[:1200])
+    nomes = ([principal] if principal else []) + nomes
+    pouco_texto = len(principal) < 40 and len(" ".join(nomes)) < 80
+    quer_imagem = bool(IMAGEM.search(pergunta or "")) or (pouco_texto and bool(VAGO.search(pergunta or "")))
     img = None
-    if quer_imagem or len(" ".join(nomes)) < 80:  # pouco texto acessível: jogo, vídeo, imagem ou app sem acessibilidade
+    if quer_imagem or pouco_texto:  # pouco texto acessível: jogo, vídeo, imagem ou app sem acessibilidade
         img = captura(h)
         if img is None:
             partes.append("A janela está minimizada: não dá para ver o conteúdo.")
@@ -149,8 +195,10 @@ def ver(h, pergunta, cfg, perguntar_envio):
             partes.append("Descrever a imagem exige o FreeLLMAPI, que não está configurado.")
         elif not perguntar_envio("Para descrever a imagem preciso mandar uma captura desta janela ao FreeLLMAPI, "
                                  "fora do seu PC. Posso enviar esta captura?"):
-            partes.append("Sem autorização para enviar a imagem: descrevi só pelo texto da janela.")
+            partes.append("Sem autorização para enviar a imagem: a imagem não foi vista, então não dá para dizer o que acontece "
+                          "nela (personagens, ações, cores). Só o texto acima é confiável.")
         else:
+            avisar("Enviando a captura desta janela ao FreeLLMAPI (fora do PC)…")  # aviso visível a cada envio
             texto, erro = visao(cfg, img, (pergunta or "Descreva o que aparece nesta captura de tela.") +
                                 " Responda em português, em até 4 frases, só o que dá para ver na imagem.")
             partes.append(f"Descrição pelo modelo de visão (FreeLLMAPI): {texto}" if texto else f"Visão indisponível: {erro}.")

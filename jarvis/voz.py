@@ -517,6 +517,8 @@ class Falante:
         self.win = FalanteWindows(on_evento)
         self.voice, self.carregada, self.lock = None, None, threading.Lock()
         self.gen, self.falando = 0, False
+        self.nivel_fala = 0.0
+        self.niveis_fala = collections.deque(maxlen=200)
 
     def _piper(self):
         nome = self.voz_nome or (vozes()[0] if vozes()[0] != VOZ_WINDOWS else None)
@@ -574,8 +576,20 @@ class Falante:
                 if not self.falando:
                     self.falando = True
                     self.on_evento("S", "")
-                sd.play(a, ch.sample_rate)
-                sd.wait()
+                sr = ch.sample_rate
+                bloco = max(1, int(sr * 0.02))  # ~20 ms por bloco para sincronizar com a animação
+                with sd.OutputStream(samplerate=sr, channels=1, dtype="float32") as stream:
+                    for i in range(0, len(a), bloco):
+                        if gen != self.gen:
+                            break
+                        pedaco = a[i:i + bloco]
+                        rms = float(np.sqrt(np.mean(pedaco * pedaco))) if len(pedaco) else 0.0
+                        pico = float(np.abs(pedaco).max()) if len(pedaco) else 0.0
+                        nv = min(1.0, max(rms * 3.2, pico * 0.85))
+                        self.nivel_fala = nv
+                        self.niveis_fala.append(nv)
+                        stream.write(pedaco.reshape(-1, 1))
+                self.nivel_fala = 0.0
             if wav:
                 import wave
                 pcm = (np.concatenate(partes) * 32767).clip(-32768, 32767).astype("<i2")
@@ -585,12 +599,14 @@ class Falante:
         except Exception as e:
             self.on_evento("X", f"não consegui tocar a voz ({e})")
         finally:
+            self.nivel_fala = 0.0
             if self.falando and gen == self.gen:
                 self.falando = False
                 self.on_evento("E", "")
 
     def parar(self):
         self.win.parar()
+        self.nivel_fala = 0.0
         if self.falando:
             import sounddevice as sd
             self.gen += 1

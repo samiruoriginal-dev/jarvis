@@ -45,7 +45,7 @@ class WhatsAppFalso:
         self.acoes.append(("enviar", texto))
         self.campo = ""
         if self.incerto:
-            return "incerto", "Cliquei uma vez em Enviar, mas não vi a mensagem nova."
+            return "incerto", "Cliquei em Enviar, mas ainda não consegui conferir se a mensagem apareceu."
         self.conversa.append((titulo, texto))
         return "confirmado", f"A mensagem apareceu na conversa com {titulo}: entregue."
 
@@ -60,10 +60,10 @@ def main():
     d, wa = novo()
     assert d.tratar("Jarvis, manda uma mensagem pra Dakota.") == "O que você quer enviar pra Dakota?"
     r = d.tratar("Vou atrasar dez minutos.")
-    assert r == "Rascunho pronto. Enviar “Vou atrasar dez minutos.” para Dakota?", r
+    assert r == "O texto “Vou atrasar dez minutos.” já está no campo da conversa com Dakota. Posso enviar?", r
     assert wa.campo == "Vou atrasar dez minutos." and wa.aberta == "Dakota"
     r = d.tratar("troca dez por quinze")
-    assert r == "Rascunho pronto. Enviar “Vou atrasar quinze minutos.” para Dakota?", r
+    assert r == "O texto “Vou atrasar quinze minutos.” já está no campo da conversa com Dakota. Posso enviar?", r
     r = d.tratar("Pode enviar.")
     assert "apareceu na conversa com Dakota" in r and wa.conversa == [("Dakota", "Vou atrasar quinze minutos.")], r
     assert not d.ativo()
@@ -75,11 +75,11 @@ def main():
 
     # 3) regressão: ditado curto "A-B" vira o texto, não é descartado
     r = d.tratar("A-B")
-    assert wa.campo == "A-B" and r.endswith("Enviar “A-B” para Dakota?"), r
+    assert wa.campo == "A-B" and "“A-B” já está no campo da conversa com Dakota" in r, r
 
     # 4) cancelar encerra e tira o rascunho
     r = d.tratar("cancela")
-    assert "Cancelado" in r and wa.campo == "" and not d.ativo() and not wa.conversa, r
+    assert "cancelei" in r and wa.campo == "" and not d.ativo() and not wa.conversa, r
 
     # 5) dois contatos com o mesmo nome: pergunta qual
     d, wa = novo(contatos=("Dakota Silva", "Dakota Souza"))
@@ -100,7 +100,7 @@ def main():
     d.tratar("manda uma mensagem pra Dakota")
     d.tratar("oi")
     r = d.tratar("pode enviar")
-    assert "Cliquei uma vez" in r and d.incerto, r
+    assert "Cliquei em Enviar" in r and d.incerto, r
     assert sum(1 for a in wa.acoes if a[0] == "enviar") == 1
     wa.conversa.append(("Dakota", "oi"))  # a mensagem apareceu depois
     d.tratar("manda uma mensagem pra Dakota")
@@ -120,9 +120,28 @@ def main():
     d, wa = novo()
     assert d.tratar("manda uma mensagem pra mim") == "O que você quer enviar para a sua própria conversa?"
     r = d.tratar("teste")
-    assert r == "Rascunho pronto. Enviar “teste” para Eu Mesmo (sua própria conversa)?" and wa.aberta == "Eu Mesmo", r
+    assert r == "O texto “teste” já está no campo da sua própria conversa (Eu Mesmo). Posso enviar?" and wa.aberta == "Eu Mesmo", r
+    for apelido in ("uatizap", "watsap", "zap", "whatsapp"):  # como o Whisper escreve o nome do app
+        assert novo()[0].tratar(f"manda uma mensagem pra mim no {apelido}") == "O que você quer enviar para a sua própria conversa?", apelido
 
-    # 10) fala que não é do fluxo não é capturada
+    # 10) pedido novo da avaliação: resposta curta é ditado; "troca por '...'" reescreve o texto todo
+    d, wa = novo()
+    assert d.tratar("manda uma mensagem pra Dakota") == "O que você quer enviar pra Dakota?"
+    r = d.tratar("já cheguei")
+    assert wa.campo == "já cheguei" and "Posso enviar?" in r, r
+    r = d.tratar("troca por 'chego em dez minutos'")
+    assert wa.campo == "chego em dez minutos" and "“chego em dez minutos”" in r, r
+
+    # 10b) o pedido parou com erro: "troca por"/"pode enviar" não fingem rascunho (antes caíam no modelo, que inventava)
+    d, wa = novo()
+    wa.rascunho = lambda *a, **k: (_ for _ in ()).throw(LookupError("grade não achada"))
+    d.tratar("manda uma mensagem pra Dakota")
+    assert "Não enviei nada" in d.tratar("oi") and not d.ativo()
+    r = d.tratar("troca por 'oi, tudo bem'")
+    assert r.startswith("Não tem nenhum rascunho aberto") and not wa.conversa, r
+    assert d.tratar("pode enviar") is None  # o aviso vale uma vez; depois a fala segue normal
+
+    # 11) fala que não é do fluxo não é capturada
     d, wa = novo()
     assert d.tratar("quanto é oito mais cinco") is None
     print("whatsapp ok")

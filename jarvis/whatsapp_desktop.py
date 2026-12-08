@@ -133,6 +133,9 @@ class WhatsApp:
         auto = _auto()
         busca = next((c for c, _ in auto.WalkControl(doc, maxDepth=20)
                       if c.ControlTypeName == "EditControl" and norm(c.Name).startswith(("pesquisar", "search"))), None)
+        if busca is None:  # versões novas deixam a pesquisa sem nome: é o campo da lista lateral ("side")
+            side = doc.GroupControl(AutomationId="side", searchDepth=10)
+            busca = next((c for c, _ in auto.WalkControl(side, maxDepth=20) if c.ControlTypeName == "EditControl"), None)
         if busca is None:
             raise Falha("Não achei a caixa de pesquisa do WhatsApp.")
         alvo = norm(nome)
@@ -272,5 +275,5 @@ class WhatsApp:
         novas = self._minhas(texto)
         if len(novas) > antes:
             return "confirmado", f"A mensagem apareceu na conversa com {titulo}, {ESTADOS.get(novas[-1][1], 'sem status legível ainda')}."
-        return "incerto", (f"Cliquei uma vez em Enviar, mas não vi a mensagem nova na conversa com {titulo}. "
+        return "incerto", (f"Cliquei em Enviar, mas ainda não consegui conferir se a mensagem apareceu na conversa com {titulo}. "
                            "Não vou tentar de novo sozinho: confira o WhatsApp.")

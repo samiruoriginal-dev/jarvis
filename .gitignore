@@ -6,3 +6,5 @@ config.json
 config.bak.json
 rascunhos/
 node_modules/
+.gemini.dpapi
+@AutomationLog.txt

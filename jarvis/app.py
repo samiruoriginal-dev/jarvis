@@ -3,9 +3,14 @@ import ctypes, ctypes.wintypes, json, math, os, queue, re, shutil, subprocess, s
 import tkinter as tk
 from tkinter import ttk, filedialog
 from pathlib import Path
+try:
+    import psutil
+except Exception:
+    psutil = None
 import core, voz
+from hologram import HologramSphere
 
-BG, PANEL, PANEL_ALT, LINE, LINE_HI = "#050914", "#0b1322", "#101b30", "#183652", "#25547d"
+BG, PANEL, PANEL_ALT, LINE, LINE_HI = "#03060d", "#070d18", "#0b1424", "#122a40", "#1e476b"
 FG, DIM, CYAN, CYAN_D, AMBER, GREEN = "#e2eff8", "#6f869e", "#3fd7ff", "#1a6885", "#ffb547", "#3ee8a5"
 PLACEHOLDER = "Digite um comando ou pergunte algo ao Jarvis..."
 LOG = core.APP_DIR / "jarvis.log"
@@ -90,6 +95,12 @@ class App:
         self.acao_atual, self._barge = "", None
         self._boot_done, self._boot_steps = False, {"voz": False, "whisper": False, "modelo": False}
         self._has_placeholder = False
+        self.mic_muted = False
+        self.intro_done = bool(self.roteiro)
+        self.intro_t0 = time.time()
+        self.INTRO_DUR = 2.0
+        self.anexos = []
+        self._sys_t, self._lembr_t, self._net_prev, self._clock_str = 0.0, 0.0, None, ""
 
         try:  # nitidez em 125%/150%: o Tk passa a escalar fontes pelo DPI real
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -103,7 +114,7 @@ class App:
             self.write_log("".join(traceback.format_exception(*e))), self.say(f"Erro na interface: {e[1]}", "warn"))
         self.root.title("JARVIS")
         self.root.configure(bg=BG)
-        self.root.geometry(os.environ.get("JARVIS_TAMANHO") or f"{self.px(1000)}x{self.px(680)}")
+        self.root.geometry(os.environ.get("JARVIS_TAMANHO") or f"{self.px(1140)}x{self.px(700)}")
         self.root.minsize(self.px(420), self.px(460))
         self.build()
         self.root.after(30, self.pump)
@@ -143,21 +154,30 @@ class App:
                                   padx=10, pady=3, highlightthickness=1, highlightbackground=LINE)
         self.state_lbl.pack(side="left", padx=12)
         self._btn(top, "Configurações", self.open_settings).pack(side="right")
-        motor = self.cfg.get("modelo_local", "local")
+        motor = "Codex CLI" if self.cfg.get("assistente") == "Codex CLI" else self.cfg.get("modelo_local", "local")
         self.motor_lbl = tk.Label(top, text=motor, fg=DIM, bg=PANEL, font=("Segoe UI", 9),
                                   padx=8, pady=3, highlightthickness=1, highlightbackground=LINE)
         self.motor_lbl.pack(side="right", padx=(0, 8))
+        self.clock_lbl = tk.Label(top, text=time.strftime("%H:%M:%S  ·  %d/%m"), fg=CYAN, bg=PANEL,
+                                  font=("Consolas", 9), padx=8, pady=3, highlightthickness=1, highlightbackground=LINE)
+        self.clock_lbl.pack(side="right", padx=(0, 8))
         tk.Frame(self.root, bg=LINE, height=1).pack(fill="x", padx=14, pady=(0, 6))
 
         # rodapé primeiro: sempre visível, mesmo em janela pequena
         bar = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
         bar.pack(side="bottom", fill="x", padx=12, pady=(4, 12))
+        self.attach_bar = tk.Frame(self.root, bg=BG)
         self.entry = tk.Entry(bar, bg=PANEL, fg=FG, bd=0, insertbackground=CYAN, font=("Segoe UI", 11))
         self.entry.pack(side="left", fill="x", expand=True, padx=12, pady=10)
         self.entry.bind("<Return>", lambda e: self.send())
         self.entry.bind("<FocusIn>", self._entry_focus_in)
         self.entry.bind("<FocusOut>", self._entry_focus_out)
         self._set_placeholder()
+        self._btn(bar, "📎 Anexar", self.anexar_arquivo).pack(side="left", padx=2)
+        self.mute_btn = self._btn(bar, "🎙 Silenciar", self.toggle_mute, fg=DIM)
+        self.mute_btn.pack(side="left", padx=2)
+        self.escuta_btn = self._btn(bar, "🎙 Escuta: OFF", self.toggle_escuta, fg=DIM)
+        self.escuta_btn.pack(side="left", padx=2)
         self.mic_btn = self._btn(bar, "🎤 Microfone", self.toggle_mic); self.mic_btn.pack(side="left", padx=2)
         self._btn(bar, "Enviar", self.send, fg=BG, bg=CYAN, hover_bg="#6be2ff").pack(side="left", padx=2)
         self._btn(bar, "■ Parar", self.interrupt, fg=AMBER).pack(side="left", padx=(2, 8))
@@ -170,9 +190,51 @@ class App:
             self._btn(self.pend, t, c, fg=AMBER if "agora" in t else FG).pack(side="right", padx=3)
 
         self.main = tk.Frame(self.root, bg=BG); self.main.pack(fill="both", expand=True, padx=12)
+
+        # painel esquerdo: SYS MONITOR + AGENDA (visível em janela larga)
+        self.sys_panel = tk.Frame(self.main, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
+        sys_hdr = tk.Frame(self.sys_panel, bg=PANEL_ALT)
+        sys_hdr.pack(fill="x")
+        tk.Label(sys_hdr, text="SYS MONITOR", fg=DIM, bg=PANEL_ALT, font=("Segoe UI Semibold", 8), anchor="w").pack(side="left", padx=10, pady=6)
+        tk.Label(sys_hdr, text="● ONLINE", fg=GREEN, bg=PANEL_ALT, font=("Segoe UI Semibold", 8)).pack(side="right", padx=10, pady=6)
+        tk.Frame(self.sys_panel, bg=LINE, height=1).pack(fill="x")
+        motor_ini = "Codex CLI" if self.cfg.get("assistente") == "Codex CLI" else self.cfg.get("modelo_local", "local")
+        conn_ini = "FreeLLMAPI" if (core.get_key() and self.cfg.get("usar_remoto")) else "Local"
+        self.sys_model_lbl = tk.Label(self.sys_panel, text=f"MOD  {motor_ini[:18]}", fg=CYAN, bg=PANEL, font=("Consolas", 8), anchor="w")
+        self.sys_model_lbl.pack(fill="x", padx=10, pady=(8, 1))
+        self.sys_conn_lbl = tk.Label(self.sys_panel, text=f"CON  {conn_ini}", fg=DIM, bg=PANEL, font=("Consolas", 8), anchor="w")
+        self.sys_conn_lbl.pack(fill="x", padx=10, pady=(0, 6))
+        tk.Frame(self.sys_panel, bg=LINE, height=1).pack(fill="x")
+        self.sys_bars = {}
+        for key, label in (("cpu", "CPU"), ("ram", "MEM"), ("disk", "DISCO")):
+            row = tk.Frame(self.sys_panel, bg=PANEL)
+            row.pack(fill="x", padx=10, pady=(8, 2))
+            tk.Label(row, text=label, fg=DIM, bg=PANEL, font=("Consolas", 8)).pack(side="left")
+            val = tk.Label(row, text="--%", fg=CYAN, bg=PANEL, font=("Consolas", 8))
+            val.pack(side="right")
+            bar_cv = tk.Canvas(self.sys_panel, bg=BG, height=self.px(6), highlightthickness=1, highlightbackground=LINE)
+            bar_cv.pack(fill="x", padx=10, pady=(0, 2))
+            self.sys_bars[key] = (val, bar_cv)
+        self.sys_net = tk.Label(self.sys_panel, text="NET  --", fg=DIM, bg=PANEL, font=("Consolas", 8), anchor="w")
+        self.sys_net.pack(fill="x", padx=10, pady=(8, 2))
+        self.sys_up = tk.Label(self.sys_panel, text="UP   --", fg=DIM, bg=PANEL, font=("Consolas", 8), anchor="w")
+        self.sys_up.pack(fill="x", padx=10, pady=(0, 8))
+        tk.Frame(self.sys_panel, bg=LINE, height=1).pack(fill="x")
+        ag_hdr = tk.Frame(self.sys_panel, bg=PANEL_ALT)
+        ag_hdr.pack(fill="x")
+        tk.Label(ag_hdr, text="AGENDA", fg=DIM, bg=PANEL_ALT, font=("Segoe UI Semibold", 8), anchor="w").pack(side="left", padx=10, pady=5)
+        self.agenda_lbl = tk.Label(self.sys_panel, text="Sem lembretes.", fg=DIM, bg=PANEL, font=("Segoe UI", 8),
+                                   anchor="nw", justify="left", wraplength=self.px(175))
+        self.agenda_lbl.pack(fill="both", expand=True, padx=10, pady=8)
+
         self.voice = tk.Frame(self.main, bg=BG)
         self.cv = tk.Canvas(self.voice, bg=BG, highlightthickness=0, height=self.px(300))
         self.cv.pack(fill="both", expand=True)
+        self.holo = HologramSphere(self.cv)
+        self.wave_base = self.cv.create_line(0, 0, 0, 0, fill=LINE, width=1)
+        self.wave_poly = self.cv.create_polygon(0, 0, 0, 0, fill=CYAN, outline=CYAN, width=1, smooth=True, state="hidden")
+        self.holo_status = self.cv.create_text(0, 0, text="PRONTO", fill=CYAN, font=("Consolas", 10, "bold"))
+        self.holo_sub = self.cv.create_text(0, 0, text="", fill=DIM, font=("Segoe UI", 9))
         self.end_btn = tk.Frame(self.voice, bg=BG)
         b = self._btn(self.end_btn, "Enviar agora", self.stop_listening, fg=BG, bg=CYAN, hover_bg="#6be2ff")
         b.config(font=("Segoe UI Semibold", 11), activebackground=CYAN); b.pack(side="left", padx=4)
@@ -208,8 +270,8 @@ class App:
         self.layout = None
         self.root.bind("<Configure>", self.relayout)
         self.cv.bind("<Configure>", lambda e: self.draw(force=True))
-        if not self.roteiro:
-            self._build_splash()
+        self.entry.bind("<Key>", lambda e: self._finish_intro(), add="+")
+        self.entry.focus()
 
     def _set_placeholder(self):
         if not self.entry.get():
@@ -232,21 +294,95 @@ class App:
         self.chat.delete("1.0", "end")
         self.chat.configure(state="disabled")
 
+    def toggle_escuta(self):
+        if self.mic_muted and not self.escuta:
+            self.toggle_mute()
+        self.ligar_escuta(not self.escuta)
+
+    def toggle_mute(self):
+        self.mic_muted = not self.mic_muted
+        if self.mic_muted:
+            if self.recording:
+                self.cancelar_gravacao()
+            if self.escuta:
+                self.ligar_escuta(False)
+            self.mute_btn.config(text="🔇 Mutado", fg=AMBER)
+            self.say("Microfone silenciado.", "prog")
+        else:
+            self.mute_btn.config(text="🎙 Silenciar", fg=DIM)
+            self.say("Microfone liberado.", "prog")
+        self.draw(force=True)
+
+    def _finish_intro(self):
+        if self.intro_done:
+            return
+        self.intro_done = True
+        self.layout = None
+        self.relayout()
+        self.draw(force=True)
+
+    def anexar_arquivo(self):
+        caminhos = filedialog.askopenfilenames(
+            parent=self.root, title="Anexar arquivo para o JARVIS",
+            filetypes=[("Todos os arquivos", "*.*"), ("Textos e Código", "*.txt *.md *.py *.json *.csv *.log"), ("Imagens", "*.png *.jpg *.jpeg *.webp")]
+        )
+        for c in caminhos:
+            if c and c not in self.anexos:
+                self.anexos.append(c)
+        self._render_anexos()
+
+    def _remover_anexo(self, path):
+        if path in self.anexos:
+            self.anexos.remove(path)
+        self._render_anexos()
+
+    def _render_anexos(self):
+        for w in self.attach_bar.winfo_children():
+            w.destroy()
+        if not self.anexos:
+            self.attach_bar.pack_forget()
+            return
+        self.attach_bar.pack(side="bottom", fill="x", padx=12, pady=(0, 2))
+        tk.Label(self.attach_bar, text="Anexos:", fg=DIM, bg=BG, font=("Segoe UI", 8)).pack(side="left", padx=(2, 6))
+        for p in self.anexos:
+            nome = Path(p).name
+            chip = tk.Frame(self.attach_bar, bg=PANEL_ALT, highlightthickness=1, highlightbackground=CYAN_D)
+            chip.pack(side="left", padx=3, pady=2)
+            tk.Label(chip, text=nome[:26], fg=CYAN, bg=PANEL_ALT, font=("Segoe UI", 8)).pack(side="left", padx=(6, 2), pady=2)
+            x = tk.Label(chip, text="×", fg=DIM, bg=PANEL_ALT, font=("Segoe UI Semibold", 9), cursor="hand2")
+            x.pack(side="left", padx=(2, 6), pady=2)
+            x.bind("<Button-1>", lambda e, path=p: self._remover_anexo(path))
+
     def relayout(self, _=None):
-        wide = self.root.winfo_width() >= self.px(860)
-        if wide == self.layout:
+        if not self.intro_done:
+            if self.layout == "intro":
+                return
+            self.layout = "intro"
+            self.sys_panel.pack_forget(); self.voice.pack_forget(); self.side.pack_forget()
+            self.voice.pack(side="left", fill="both", expand=True)
+            self.root.after(10, self.wrap_labels)
+            return
+        w_tot = self.root.winfo_width()
+        modo = "full" if w_tot >= self.px(980) else ("wide" if w_tot >= self.px(780) else "compact")
+        if modo == self.layout:
             return self.wrap_labels()
-        self.layout = wide
-        self.voice.pack_forget(); self.side.pack_forget()
-        if wide:  # painel de voz à esquerda, conversa à direita
+        self.layout = modo
+        self.sys_panel.pack_forget(); self.voice.pack_forget(); self.side.pack_forget()
+        if modo == "full":
+            self.sys_panel.pack(side="left", fill="y", padx=(0, 10), pady=(0, 4))
+            self.sys_panel.config(width=self.px(195)); self.sys_panel.pack_propagate(False)
             self.voice.pack(side="left", fill="both", expand=True)
             self.side.pack(side="right", fill="both", padx=(10, 0), pady=(0, 4))
-            self.side.config(width=self.px(360)); self.side.pack_propagate(False)
-        else:  # empilhado: painel em cima, conversa embaixo
+            self.side.config(width=self.px(340)); self.side.pack_propagate(False)
+        elif modo == "wide":  # recolhe painel esquerdo primeiro para preservar espaço do holograma
+            self.voice.pack(side="left", fill="both", expand=True)
+            self.side.pack(side="right", fill="both", padx=(10, 0), pady=(0, 4))
+            self.side.config(width=self.px(320)); self.side.pack_propagate(False)
+        else:  # janela pequena: recolhe painéis laterais antes de reduzir o holograma
             self.side.pack_propagate(True)
             self.voice.pack(side="top", fill="both", expand=True)
             self.side.pack(side="top", fill="both", expand=False, pady=(0, 4))
-            self.chat.config(height=6)
+            self.chat.config(height=5)
         self.root.after(10, self.wrap_labels)
 
     def wrap_labels(self):
@@ -292,6 +428,22 @@ class App:
 
     def tick(self):
         self.vivo = time.time()
+        agora_str = time.strftime("%H:%M:%S  ·  %d/%m")
+        if agora_str != self._clock_str and getattr(self, "clock_lbl", None):
+            self._clock_str = agora_str
+            self.clock_lbl.config(text=agora_str)
+        if self.vivo - self._sys_t >= 1.2:
+            self._sys_t = self.vivo
+            self._atualizar_sys_monitor()
+        if self.vivo - self._lembr_t >= 1.0:
+            self._lembr_t = self.vivo
+            for item in core.checar_lembretes():
+                self._mostrar_lembrete(item)
+        if self.vivo - getattr(self, "_vig_t", 0) >= 2.0:
+            self._vig_t = self.vivo
+            self.checar_pasta()
+        if not self.intro_done and (self.vivo - self.intro_t0) >= self.INTRO_DUR:
+            self._finish_intro()
         if self.recording and self.mic.fim_fala.is_set():  # 2 s sem fala desde a última palavra
             self.write_log(f"[fim da fala] {self.mic.detector_final.motivo}")
             self.stop_listening()
@@ -301,86 +453,183 @@ class App:
             self.checar_para()
         if self.escuta and self.state == "pronto" and time.time() > getattr(self, "_aviso_ate", 0):
             self.status_escuta()
-        if self.state != "pronto" or self.escuta:
-            self.draw()
-        elif not self.roteiro and int((time.time() - self.t0) * 15) != getattr(self, "_idle_frame", -1):
-            self._idle_frame = int((time.time() - self.t0) * 15)
-            self.draw()
+        if self.root.state() != "iconic":  # reduz renderização quando a janela estiver minimizada
+            if not self.intro_done or self.state != "pronto" or self.escuta:
+                self.draw()
+            elif not self.roteiro and int((time.time() - self.t0) * 15) != getattr(self, "_idle_frame", -1):
+                self._idle_frame = int((time.time() - self.t0) * 15)
+                self.draw()
         self.painel()
         self.root.after(33, self.tick)
 
     def draw(self, force=False):
+        if self.root.state() == "iconic" and not force:
+            return
         cv = self.cv
         w, h = cv.winfo_width(), cv.winfo_height()
         if w < 10:
             return
         t = time.time() - self.t0
-        cv.delete("all")
-        wave_h = max(self.px(42), h * 0.18)
-        core_h = h - wave_h - self.px(26)
+        intro_p = 1.0 if self.intro_done else min(1.0, (time.time() - self.intro_t0) / self.INTRO_DUR)
+        wave_h = max(self.px(30), h * 0.12)
+        core_h = h - wave_h - self.px(44)
         cx, cy = w / 2, core_h / 2 + self.px(6)
-        R = max(18, min(w * 0.3, core_h * 0.42))
+        R = max(24, min(w * 0.36, core_h * 0.44))
         s = self.state
 
-        # marcações externas do HUD (retícula angular)
-        rot = (t * 8) if s == "pensando" else (t * 2 if s != "pronto" else 0)
-        for deg in range(0, 360, 15):
-            a = math.radians(deg + rot)
-            r0 = R * 1.07
-            r1 = R * (1.14 if deg % 45 == 0 else 1.10)
-            col = CYAN_D if (s != "pronto" or deg % 45 == 0) else LINE
-            cv.create_line(cx + r0 * math.cos(a), cy + r0 * math.sin(a),
-                           cx + r1 * math.cos(a), cy + r1 * math.sin(a), fill=col, width=1.5 if deg % 45 == 0 else 1)
+        mic_lv = 0.0
+        if not self.mic_muted and (s == "ouvindo" or self.escuta) and self.mic.niveis:
+            mic_lv = nivel_visual(self.mic.niveis[-1])
+        spk_lv = float(getattr(self.falante, "nivel_fala", 0.0)) if s == "falando" else 0.0
+        if s == "falando" and spk_lv <= 0.01 and self.falante.win.falando:
+            spk_lv = 0.35 + 0.22 * math.sin(t * 14)
 
-        # anéis concêntricos: respiração suave em repouso, girando quando pensa
-        for i, f in enumerate((1.0, 0.8, 0.62)):
-            r = R * f
-            cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=LINE_HI if s != "pronto" else LINE, width=1)
-            if s == "pensando":
-                ang = (t * (28 + 12 * i) * (-1 if i % 2 else 1)) % 360
-                for k in range(3):
-                    cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=ang + k * 120, extent=42, style="arc",
-                                  outline=CYAN, width=2)
-            elif s in ("ouvindo", "transcrevendo"):
-                ang = (t * 16 * (-1 if i % 2 else 1)) % 360
-                cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=ang, extent=110, style="arc", outline=CYAN, width=1.5)
-                cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=ang + 180, extent=110, style="arc", outline=CYAN_D, width=1.5)
-            elif i == 0 and s == "pronto":
-                ang = (t * 6) % 360
-                cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=ang, extent=40, style="arc", outline=CYAN_D, width=1.5)
-                cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=ang + 180, extent=40, style="arc", outline=CYAN_D, width=1.5)
+        self.holo.update(cx, cy, R, t, s, mic_level=mic_lv, speak_level=spk_lv, intro_p=intro_p, muted=self.mic_muted)
 
-        # núcleo
-        rc = R * 0.42
-        if s == "falando":  # ilumina enquanto a fala está realmente tocando
-            pulso = 0.5 + 0.5 * math.sin(t * 5)
-            for j, cor in enumerate(("#0b3a4d", "#13627d", "#2aa7cc", "#7fe6ff", "#d9f8ff")):
-                rr = rc * (1.28 - j * 0.22) * (0.96 + 0.06 * pulso)
-                cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=cor, outline="")
+        # Estado atual em português e linha de áudio discreta logo abaixo da esfera
+        status_y = core_h + self.px(10)
+        wy = status_y + self.px(22) + wave_h / 2
+        x0, x1 = w * 0.14, w * 0.86
+
+        if intro_p < 1.0:
+            cv.itemconfig(self.holo_status, text="INICIALIZANDO HOLOGRAMA...", fill=CYAN)
+            cv.coords(self.holo_status, cx, status_y)
+            cv.itemconfig(self.holo_sub, text="")
+            cv.itemconfig(self.wave_base, state="hidden")
+            cv.itemconfig(self.wave_poly, state="hidden")
+            return
+
+        if self.mic_muted and s == "pronto":
+            st_txt, st_col = "MICROFONE SILENCIADO", AMBER
         elif s == "ouvindo":
-            lv = nivel_visual(self.mic.niveis[-1]) if self.mic.niveis else 0
-            rr = rc * (0.92 + 0.35 * lv)
-            cv.create_oval(cx - rr * 1.15, cy - rr * 1.15, cx + rr * 1.15, cy + rr * 1.15, outline=CYAN_D, width=1)
-            cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=PANEL_ALT, outline=CYAN, width=2)
+            st_txt, st_col = "OUVINDO VOCÊ", CYAN
+        elif s == "transcrevendo":
+            st_txt, st_col = "TRANSCREVENDO", CYAN
+        elif s == "pensando":
+            st_txt, st_col = "PENSANDO", "#b8f2ff"
+        elif s == "falando":
+            st_txt, st_col = "JARVIS FALANDO", GREEN
+        elif self.escuta:
+            st_txt, st_col = "ESCUTA ATIVA", CYAN_D
         else:
-            resp = 1.0 + 0.03 * math.sin(t * 2.2)
-            rr = rc * resp
-            cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=PANEL_ALT,
-                           outline=CYAN if s != "pronto" else CYAN_D, width=1.5)
-        cv.create_text(cx, cy, text=ESTADOS[s].upper(), fill=BG if s == "falando" else (CYAN if s != "pronto" else DIM),
-                       font=("Segoe UI Semibold", max(8, int(R / 9))))
-        # onda real do microfone
-        wy = core_h + self.px(10) + wave_h / 2
-        x0, x1 = w * 0.08, w * 0.92
-        if s == "ouvindo" or self.escuta:
-            desenhar_onda(cv, self.mic.niveis, x0, x1, wy, wave_h / 2, CYAN if s == "ouvindo" else CYAN_D)
-            dica = (self.contagem() or "envio 2 s depois da sua última palavra") if self.recording else \
+            st_txt, st_col = "PRONTO", DIM
+
+        cv.itemconfig(self.holo_status, text=st_txt, fill=st_col)
+        cv.coords(self.holo_status, cx, status_y)
+
+        # Linha de áudio discreta (reutilizando wave_base e wave_poly)
+        cv.itemconfig(self.wave_base, state="normal", fill=LINE)
+        cv.coords(self.wave_base, x0, wy, x1, wy)
+
+        niveis = None
+        wave_col = CYAN
+        if s == "falando":
+            niveis = getattr(self.falante, "niveis_fala", None)
+            wave_col = GREEN
+        elif not self.mic_muted and (s == "ouvindo" or self.escuta):
+            niveis = self.mic.niveis
+            wave_col = CYAN if s == "ouvindo" else CYAN_D
+
+        if niveis and len(niveis) > 2:
+            passo = 4
+            n = max(2, int((x1 - x0) / passo))
+            vals = list(niveis)[-n:]
+            vals = [0.0] * (n - len(vals)) + vals
+            env, suav = 0.0, []
+            for v in vals:
+                nv = v if s == "falando" else nivel_visual(v)
+                env = max(nv, env * 0.75)
+                suav.append(env)
+            alt = wave_h * 0.45
+            top = [(x0 + i * passo, wy - max(0.5, e * alt)) for i, e in enumerate(suav)]
+            bot = [(x, 2 * wy - y) for x, y in reversed(top)]
+            cv.coords(self.wave_poly, *[c for p in top + bot for c in p])
+            cv.itemconfig(self.wave_poly, state="normal", fill=wave_col, outline=wave_col)
+        else:
+            cv.itemconfig(self.wave_poly, state="hidden")
+
+        if self.mic_muted:
+            sub_txt = "Microfone silenciado"
+        elif s == "ouvindo" or self.escuta:
+            dica = (self.contagem() or "envio 2 s após sua última palavra") if self.recording else \
                 (self.contagem() or ("pode falar sem dizer “Jarvis”" if time.time() < self.janela_ate else "diga “Jarvis, …”"))
-            cv.create_text(w / 2, h - self.px(8), text="Microfone: " + self.mic.nome + "  ·  " + dica, fill=DIM, font=("Segoe UI", 9))
+            sub_txt = f"{self.mic.nome} · {dica}"
         else:
-            cv.create_line(x0, wy, x1, wy, fill=LINE)
-            if self.escuta:
-                cv.create_text(w / 2, h - self.px(8), text="Escuta ativa · diga “Jarvis, …”", fill=DIM, font=("Segoe UI", 9))
+            sub_txt = ""
+        cv.itemconfig(self.holo_sub, text=sub_txt)
+        cv.coords(self.holo_sub, cx, h - self.px(10))
+
+    def _atualizar_sys_monitor(self):
+        if not psutil or not getattr(self, "sys_bars", None):
+            return
+        try:
+            cpu = psutil.cpu_percent(interval=None)
+            ram = psutil.virtual_memory()
+            disk = psutil.disk_usage(os.path.splitdrive(os.getcwd())[0] + "\\")
+            dados = {
+                "cpu": (cpu, f"{cpu:.0f}%"),
+                "ram": (ram.percent, f"{ram.used / (1024 ** 3):.1f}/{ram.total / (1024 ** 3):.0f}G"),
+                "disk": (disk.percent, f"{disk.percent:.0f}%"),
+            }
+            for k, (pct, txt) in dados.items():
+                lbl, bar_cv = self.sys_bars[k]
+                cor = AMBER if pct >= 85 else (GREEN if pct < 60 else CYAN)
+                lbl.config(text=txt, fg=cor)
+                bw = max(2, bar_cv.winfo_width())
+                bh = max(2, bar_cv.winfo_height())
+                bar_cv.delete("all")
+                bar_cv.create_rectangle(0, 0, max(2, bw * min(100, pct) / 100), bh, fill=cor, outline="")
+            net = psutil.net_io_counters()
+            agora = time.time()
+            if self._net_prev:
+                dt = max(0.1, agora - self._net_prev[2])
+                down = (net.bytes_recv - self._net_prev[0]) / dt / 1024
+                up = (net.bytes_sent - self._net_prev[1]) / dt / 1024
+                self.sys_net.config(text=f"NET  ↓{down:5.0f} ↑{up:4.0f} KB/s")
+            self._net_prev = (net.bytes_recv, net.bytes_sent, agora)
+            up_s = int(agora - psutil.boot_time())
+            h, rem = divmod(up_s, 3600)
+            self.sys_up.config(text=f"UP   {h}h {rem // 60:02d}m")
+            pendentes = [r for r in core.load_lembretes() if not r.get("disparado")]
+            if pendentes:
+                linhas = [f"• {time.strftime('%d/%m %H:%M', time.localtime(r['ts']))} {r['titulo']}" for r in pendentes[:4]]
+                self.agenda_lbl.config(text="\n".join(linhas), fg=FG)
+            else:
+                self.agenda_lbl.config(text="Sem lembretes.\nPeça: 'me lembra às 15h...'", fg=DIM)
+        except Exception:
+            pass
+
+    def checar_pasta(self):
+        """Aviso opcional de arquivo novo (liga/pausa por voz: “me avisa quando chegar arquivo nos Downloads”, “pausa os avisos”)."""
+        import vigia
+        pasta = self.cfg.get("avisos_pasta") if self.cfg.get("avisos_ativos") else None
+        if not pasta:
+            self.vigia = None  # pausado: ao voltar, o que chegou nesse meio-tempo não vira enxurrada de avisos
+            return
+        if getattr(self, "vigia", None) is None or str(self.vigia.pasta) != pasta:
+            self.vigia = vigia.Vigia(pasta)
+            return
+        for p in self.vigia.checar():
+            msg = vigia.frase(p, pasta)
+            self.agent.ultimo_aviso = (str(p), time.monotonic())
+            self.say(msg, "warn")
+            if self.cfg.get("voz_resposta", True) and not self.busy:
+                self.falante.falar(msg)
+
+    def _mostrar_lembrete(self, item):
+        titulo = item.get("titulo", "Lembrete")
+        hora = time.strftime("%H:%M", time.localtime(item.get("ts", time.time())))
+        self.say(f"🔔 Lembrete ({hora}): {titulo}", "warn")
+        if self.cfg.get("voz_resposta", True) and not self.busy:
+            self.falante.falar(f"Lembrete das {hora}: {titulo}.")
+        pop = tk.Toplevel(self.root)
+        pop.title("Lembrete — J.A.R.V.I.S.")
+        pop.configure(bg=PANEL, highlightthickness=2, highlightbackground=CYAN)
+        pop.attributes("-topmost", True)
+        pop.geometry(f"{self.px(360)}x{self.px(160)}")
+        tk.Label(pop, text=f"🔔 LEMBRETE  ·  {hora}", fg=CYAN, bg=PANEL, font=("Segoe UI Semibold", 10)).pack(pady=(14, 6))
+        tk.Label(pop, text=titulo, fg=FG, bg=PANEL, font=("Segoe UI", 12), wraplength=self.px(320), justify="center").pack(padx=16, pady=6)
+        self._btn(pop, "OK", pop.destroy, fg=BG, bg=CYAN, hover_bg="#6be2ff").pack(pady=(8, 12))
 
     # ---------- chamadas vindas das threads de trabalho ----------
     def _post(self, *item):
@@ -509,12 +758,14 @@ class App:
 
     # ---------- envio ----------
     def send(self, text=None, via_voz=False):
+        self._finish_intro()
         if text is None and self._has_placeholder:
+            text = ""
+        else:
+            text = (text if text is not None else self.entry.get()).strip()
+        if not text and not self.anexos:
             return
-        text = (text if text is not None else self.entry.get()).strip()
-        if not text:
-            return
-        if not self._has_placeholder and text == self.entry.get().strip():
+        if not self._has_placeholder and text and text == self.entry.get().strip():
             self.entry.delete(0, "end")
         if self.busy:  # nunca descarta: guarda e pergunta o que fazer
             self.pending_text, self.pending_voz = text, via_voz
@@ -522,14 +773,35 @@ class App:
             self.pend.pack(side="bottom", fill="x", before=self.main, pady=(0, 2))
             self.write_log(f"[guardada] {text}")
             return
+        anexos = list(self.anexos)
+        if anexos:
+            self.anexos.clear()
+            self._render_anexos()
+        exibir = text or f"[Arquivos anexados: {', '.join(Path(p).name for p in anexos)}]"
+        prompt = text or "Analise o(s) arquivo(s) anexado(s)."
+        if anexos:
+            blocos = []
+            for p in anexos:
+                fp = Path(p)
+                if fp.suffix.lower() in {".txt", ".md", ".py", ".json", ".csv", ".log", ".js", ".ts", ".html", ".css"}:
+                    try:
+                        conteudo = fp.read_text("utf-8", errors="replace")[:6000]
+                        blocos.append(f"[Arquivo anexado: {fp.name} ({fp})]\n{conteudo}")
+                    except Exception:
+                        blocos.append(f"[Arquivo anexado: {fp}]")
+                else:
+                    blocos.append(f"[Arquivo anexado: {fp}]")
+            prompt = prompt + "\n\n" + "\n\n".join(blocos)
+            if text:
+                exibir = f"{text}  📎 {', '.join(Path(p).name for p in anexos)}"
         self.via_voz = via_voz
         self.t_envio = time.time()
         self._tempos = {}  # pedido por voz: segmento/stop_listening põem os tempos da escuta logo depois
-        self.say(text, "user")
-        self.you.config(text="Você: " + text)
+        self.say(exibir, "user")
+        self.you.config(text="Você: " + exibir)
         self.him.config(text="")
-        self.last_text = text
-        self.start(lambda: self.agent.run(text))
+        self.last_text = prompt
+        self.start(lambda: self.agent.run(prompt))
 
     def pend_drop(self):
         self.pend.pack_forget(); self.queued = None
@@ -552,7 +824,7 @@ class App:
         def longa():
             if self.busy and self.run_id == rid and self.via_voz and not self.falante.falando and not self.voz_ask:
                 self.write_log("[tarefa longa] avisando por voz")
-                self.falante.falar("Isso vai levar um pouco. Aviso quando terminar.")
+                self.falante.falar("Isso vai demorar um pouquinho. Te aviso quando terminar.")
         self.root.after(6000, longa)
         def work():
             try:
@@ -709,6 +981,9 @@ Fala nova: “{t}”"""}]
 
     # ---------- microfone ----------
     def toggle_mic(self, wav=None):
+        self._finish_intro()
+        if self.mic_muted:
+            self.toggle_mute()
         if self.recording:
             return self.stop_listening()
         err = self.mic.disponivel()
@@ -815,6 +1090,9 @@ Fala nova: “{t}”"""}]
             self.mic.parar()
             self.write_log("[escuta] desligada")
             self.say("Escuta desligada.", "prog")
+        if getattr(self, "escuta_btn", None):
+            self.escuta_btn.config(text="🎙 Escuta: ON" if self.escuta else "🎙 Escuta: OFF",
+                                   fg=GREEN if self.escuta else DIM)
         self.atualiza_bandeja()
         self.draw(force=True)
 
@@ -876,11 +1154,11 @@ Fala nova: “{t}”"""}]
                     self.janela_ate = 0
                     self.say(t, "user")
                     self.via_voz = True
-                    self.falante.falar("Certo. É só chamar.")
+                    self.falante.falar("Beleza. É só chamar.")
                     return
                 if not resto:  # só o nome: responde e abre a conversa
                     self.write_log(f"[chamado] {t}")
-                    self.falante.falar("Pois não?")
+                    self.falante.falar("Oi, tô ouvindo.")
                     return
                 self.write_log(f"[envio] {resto} ({motivo})")
                 if self.cfg.get("teste_sem_executar"):
@@ -1070,124 +1348,30 @@ Fala nova: “{t}”"""}]
             return
         cv = self.mini_cv
         W, H = cv.winfo_width(), cv.winfo_height()
-        desenhar_onda(cv, self.mic.niveis if (self.recording or self.escuta) else [], 2, W - 2, H / 2, H / 2 - 2, CYAN)
         if self.state == "falando":
-            txt, cor = "Falando", GREEN
-        elif transcrevendo:
-            txt, cor = "Transcrevendo…", CYAN
-        elif self.state == "pensando":
-            txt, cor = ("Executando: " + self.acao_atual) if self.acao_atual else "Pensando…", CYAN
-        elif espera:
-            txt, cor = espera, AMBER
+            desenhar_onda(cv, getattr(self.falante, "niveis_fala", []), 2, W - 2, H / 2, H / 2 - 2, GREEN)
+            txt, cor = "Jarvis falando", GREEN
+        elif self.mic_muted:
+            desenhar_onda(cv, [], 2, W - 2, H / 2, H / 2 - 2, DIM)
+            txt, cor = "Microfone silenciado", AMBER
         else:
-            txt, cor = (self.contagem() or ("Ouvindo — pode falar" if time.time() < self.janela_ate else "Ouvindo…")), CYAN
+            desenhar_onda(cv, self.mic.niveis if (self.recording or self.escuta) else [], 2, W - 2, H / 2, H / 2 - 2, CYAN)
+            if transcrevendo:
+                txt, cor = "Transcrevendo…", CYAN
+            elif self.state == "pensando":
+                txt, cor = ("Executando: " + self.acao_atual) if self.acao_atual else "Pensando…", CYAN
+            elif espera:
+                txt, cor = espera, AMBER
+            else:
+                txt, cor = (self.contagem() or ("Você falando — pode continuar" if time.time() < self.janela_ate else "Ouvindo você…")), CYAN
         self.mini_lbl.config(text="● " + txt[:60], fg=cor)
-
-    # ---------- tela de carregamento (splash) ----------
-    def _build_splash(self):
-        self._splash_t0 = time.time()
-        self._splash_prog = 0.0
-        self.splash = tk.Frame(self.root, bg=BG)
-        self.splash.place(relx=0, rely=0, relwidth=1, relheight=1)
-        self.splash_cv = tk.Canvas(self.splash, bg=BG, highlightthickness=0)
-        self.splash_cv.pack(fill="both", expand=True)
-        self.splash_cv.bind("<Button-1>", lambda e: self._close_splash())
-        self.root.bind("<Escape>", self._splash_esc, add="+")
-        self._tick_splash()
-
-    def _splash_esc(self, _=None):
-        if not self._boot_done:
-            self._close_splash()
-
-    def _tick_splash(self):
-        if self._boot_done or not getattr(self, "splash", None):
-            return
-        cv = self.splash_cv
-        w, h = cv.winfo_width(), cv.winfo_height()
-        t = time.time() - self._splash_t0
-        prontos = sum(1 for v in self._boot_steps.values() if v)
-        alvo = min(1.0, 0.18 + (prontos / 3) * 0.72 + min(0.10, t * 0.04))
-        if prontos == 3 and t >= 1.1:
-            alvo = 1.0
-        elif t >= 3.2:
-            alvo = 1.0
-        self._splash_prog += (alvo - self._splash_prog) * 0.18
-        if self._splash_prog > 0.985 and (prontos == 3 or t >= 3.2):
-            return self._close_splash()
-        if w >= 40 and h >= 40:
-            cv.delete("all")
-            cx, cy = w / 2, h * 0.40
-            R = max(46, min(w, h) * 0.13)
-            # retícula angular
-            for deg in range(0, 360, 15):
-                a = math.radians(deg + t * 22)
-                r0, r1 = R * 1.18, R * (1.28 if deg % 45 == 0 else 1.22)
-                cv.create_line(cx + r0 * math.cos(a), cy + r0 * math.sin(a),
-                               cx + r1 * math.cos(a), cy + r1 * math.sin(a),
-                               fill=CYAN_D if deg % 45 else CYAN, width=1.5 if deg % 45 == 0 else 1)
-            # anéis girando
-            for i, f in enumerate((1.05, 0.84, 0.62)):
-                r = R * f
-                cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=LINE, width=1)
-                ang = (t * (45 + 18 * i) * (-1 if i % 2 else 1)) % 360
-                for k in range(3):
-                    cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=ang + k * 120, extent=48,
-                                  style="arc", outline=CYAN if i != 1 else CYAN_D, width=2)
-            pulso = 0.5 + 0.5 * math.sin(t * 4)
-            rc = R * (0.34 + 0.03 * pulso)
-            cv.create_oval(cx - rc, cy - rc, cx + rc, cy + rc, fill=PANEL_ALT, outline=CYAN, width=2)
-            cv.create_text(cx, cy, text="J", fill=CYAN, font=("Segoe UI Semibold", max(14, int(R * 0.34))))
-
-            # título e subtítulo
-            cv.create_text(cx, cy + R * 1.65, text="J.A.R.V.I.S.", fill=FG, font=("Segoe UI Semibold", self.px(20)))
-            status_txt = (
-                "Inicializando sistemas neurais..." if not self._boot_steps["voz"] else
-                "Carregando reconhecimento de voz..." if not self._boot_steps["whisper"] else
-                "Conectando motor de inteligência..." if not self._boot_steps["modelo"] else
-                "Sistemas operacionais. Às ordens."
-            )
-            if t >= 2.6 and prontos < 3:
-                status_txt = "Finalizando carregamento em segundo plano..."
-            cv.create_text(cx, cy + R * 2.02, text=status_txt, fill=CYAN, font=("Segoe UI", self.px(10)))
-
-            # barra de progresso
-            bw = min(self.px(320), w * 0.62)
-            bx0, bx1 = cx - bw / 2, cx + bw / 2
-            by = cy + R * 2.35
-            bh = self.px(6)
-            cv.create_rectangle(bx0, by, bx1, by + bh, fill=PANEL, outline=LINE)
-            cv.create_rectangle(bx0 + 1, by + 1, bx0 + max(4, (bw - 2) * self._splash_prog), by + bh - 1,
-                                fill=CYAN, outline="")
-
-            # checklist discreta de subsistemas
-            items = [
-                ("Voz Neural (Piper)", self._boot_steps["voz"]),
-                ("Microfone (Whisper)", self._boot_steps["whisper"]),
-                ("Modelo de IA", self._boot_steps["modelo"]),
-            ]
-            iy = by + self.px(24)
-            for label, ok in items:
-                dot = "●" if ok else "○"
-                col = GREEN if ok else DIM
-                cv.create_text(cx, iy, text=f"{dot}  {label}", fill=col, font=("Segoe UI", self.px(9)))
-                iy += self.px(18)
-            cv.create_text(cx, h - self.px(22), text="Clique ou pressione Esc para pular", fill=DIM, font=("Segoe UI", self.px(8)))
-        self.root.after(30, self._tick_splash)
-
-    def _close_splash(self):
-        if self._boot_done:
-            return
-        self._boot_done = True
-        if getattr(self, "splash", None):
-            self.splash.destroy()
-            self.splash = None
-        self.entry.focus()
 
     # ---------- inicialização ----------
     def startup(self):
         remote = "FreeLLMAPI configurado" if core.get_key() and self.cfg.get("usar_remoto") else "sem FreeLLMAPI (tudo local)"
-        motor = self.cfg["modelo_local"]
-        self.say(f"Às ordens. Assistente: {motor}.", "prog")
+        ordem = (["Gemini"] if self.cfg.get("usar_remoto") and core.get_gemini_key() else []) + \
+            (["Codex"] if core.codex_cli.disponivel() else []) + [self.cfg["modelo_local"] + " (local)"]
+        self.say("Oi! Tô pronto. Quem responde: " + ", depois ".join(ordem) + ".", "prog")
         self.write_log(f"[config em uso] envio após {self.mic.espera_s:g} s de silêncio; conversa aberta por "
                        f"{self.cfg.get('conversa_s', 180)} s; voz {self.falante.voz_nome}; Whisper {self.cfg.get('whisper_modelo')}")
         def aquecer_voz():
@@ -1528,7 +1712,7 @@ Fala nova: “{t}”"""}]
         vz.set(self.cfg.get("voz") or nomes[0]); vz.pack(fill="x", padx=14)
         def ouvir_voz():
             f = voz.Falante(lambda k, d: None, vz.get())
-            threading.Thread(target=lambda: f.falar("Às ordens. Esta é a minha voz."), daemon=True).start()
+            threading.Thread(target=lambda: f.falar("Oi! Essa é a minha voz."), daemon=True).start()
         def comparar_vozes():  # toca cada voz instalada, uma depois da outra, com a mesma frase
             def tocar():
                 for n in nomes:
@@ -1632,7 +1816,7 @@ Fala nova: “{t}”"""}]
             parar_mic()
             self.write_log("[config] salvas")
             w.destroy()
-            self.say("Configurações salvas.", "prog")
+            self.say("Beleza, salvei as configurações.", "prog")
             self.state_lbl.config(text="● Configurações salvas", fg=CYAN)
             self.root.after(2500, lambda: self.set_state(self.state))
         def cancelar():

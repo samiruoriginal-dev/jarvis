@@ -9,8 +9,9 @@ import unicodedata
 ESPERA_S = 180  # cada etapa espera sua resposta por até 3 min
 
 VERBO = r"(?:manda|mande|mandar|envia|envie|enviar|escreve|escreva|escrever|fala|fale)"
-OBJETO = r"(?:uma?\s+)?(?:mensagem|msg|recado|zap|whats(?:app)?)"
-ONDE = r"(?:\s+(?:no|pelo|via)\s+(?:whats(?:app)?|zap))?"
+WHATS = r"(?:whats(?:app)?|zap(?:zap)?|u?at[iz]*(?:s|z)a?pe?|wat[iz]*(?:s|z)a?p)"  # inclui o que o Whisper escreve: uatizap, watsap...
+OBJETO = rf"(?:uma?\s+)?(?:mensagem|msg|recado|{WHATS})"
+ONDE = rf"(?:\s+(?:no|pelo|via)\s+{WHATS})?"
 SEP = r"\s*[:,]\s*|\s+(?:dizendo|falando|com o texto|que diz|escrito)\s+(?:que\s+)?"
 PEDIDO = re.compile(rf"^(?:jarvis[,!\s]+)?{VERBO}\s+(?:(?P<obj>{OBJETO}){ONDE}\s+)?(?:pra|para|pro|pros|ao|à|a)\s+"
                     rf"(?:(?:o|a)\s+)?(?P<resto>.+)$", re.I | re.S)
@@ -21,7 +22,7 @@ CANCELA = re.compile(r"^(?:cancela|cancelar|cancele|nao|não|deixa|esquece|esque
                      r"para|pare|desiste|deixa pra la|deixa pra lá|melhor nao|melhor não)\b", re.I)
 TROCA = re.compile(r"^(?:troca|droca|troque|trocar|muda|mude|substitui|substitua)\s+(?:o\s+|a\s+)?[\"“']?(.+?)[\"”']?\s+"
                    r"(?:por|pra|para)\s+[\"“']?(.+?)[\"”']?[.!]?$", re.I)
-REESCREVE = re.compile(r"^(?:(?:o\s+)?texto\s+(?:é|e|fica)|escreve|escreva|muda\s+(?:o\s+texto\s+)?para|na verdade)[:,]?\s+(.+)$", re.I)
+REESCREVE = re.compile(r"^(?:(?:o\s+)?texto\s+(?:é|e|fica)|escreve|escreva|muda\s+(?:o\s+texto\s+)?para|na verdade|troca(?:r)?\s+(?:o\s+texto\s+|tudo\s+)?(?:por|pra|para))[:,]?\s+[\"“']?(.+?)[\"”']?[.!]?$", re.I)
 ORDINAL = {"primeira": 0, "primeiro": 0, "1": 0, "um": 0, "uma": 0, "de cima": 0,
            "segunda": 1, "segundo": 1, "2": 1, "dois": 1, "duas": 1, "de baixo": -1, "ultima": -1, "ultimo": -1,
            "terceira": 2, "terceiro": 2, "3": 2, "tres": 2}
@@ -60,6 +61,7 @@ class Dialogo:
         self.c = None            # conversa em andamento
         self.ultimo = None       # último contato confirmado (para "manda pra ela")
         self.incerto = None      # (titulo, texto, quantas já havia): clique feito, resultado não visto
+        self.parado = None       # quando o último pedido parou por erro, sem enviar
 
     def ativo(self):
         if self.c and time.monotonic() > self.c["ate"]:
@@ -79,6 +81,11 @@ class Dialogo:
         if m and (m["obj"] or re.search(SEP, m["resto"]) or (self.ultimo and norm(m["resto"]) in PRONOMES)):
             return self._comecar(m["resto"])
         if not self.ativo():
+            # o pedido anterior parou com erro: "pode enviar"/"troca por…" não podem cair no modelo, que fingiria ter feito
+            if self.parado and time.monotonic() - self.parado < ESPERA_S and (
+                    TROCA.match(t) or REESCREVE.match(t) or re.fullmatch(r"(?:pode )?(?:envia|enviar|envie|manda|mandar|mande)", norm(t))):
+                self.parado = None
+                return "Não tem nenhum rascunho aberto: o último pedido de mensagem parou antes e não enviei nada. Se quiser, é só pedir de novo."
             return None
         self.c["ate"] = time.monotonic() + ESPERA_S
         n = norm(t)
@@ -109,16 +116,16 @@ class Dialogo:
     # ---------- etapas ----------
     def _comecar(self, resto):
         partes = re.split(SEP, resto.strip(), maxsplit=1)
-        contato = re.sub(r"\s+(?:no|pelo|via)\s+(?:whats(?:app)?|zap)$", "", partes[0].strip(" .,!?"), flags=re.I)
+        contato = re.sub(rf"\s+(?:no|pelo|via)\s+{WHATS}$", "", partes[0].strip(" .,!?"), flags=re.I)
         texto = partes[1].strip() if len(partes) > 1 and partes[1] and partes[1].strip() else ""
         if norm(contato) in PRONOMES:
             if not self.ultimo:
                 self.c = {"etapa": "contato", "texto": texto, "ate": time.monotonic() + ESPERA_S}
-                return "Pra quem?"
+                return "Pra quem vai a mensagem?"
             contato = self.ultimo
         if not contato:
             self.c = {"etapa": "contato", "texto": texto, "ate": time.monotonic() + ESPERA_S}
-            return "Pra quem?"
+            return "Pra quem vai a mensagem?"
         self.c ={"etapa": "texto", "contato": contato, "titulo": None, "item": None, "texto": "",
                   "ate": time.monotonic() + ESPERA_S}
         self.log("[whatsapp] pedido de mensagem; contato guardado")
@@ -134,7 +141,7 @@ class Dialogo:
         if not candidatos and " " in self.c["contato"]:
             candidatos = wa.procurar(self.c["contato"].replace(" ", ""))  # "da cota" → "dacota"
         if not candidatos:
-            contato, self.c = self.c["contato"], None
+            contato, self.c, self.parado = self.c["contato"], None, time.monotonic()
             return f"Não achei nenhuma conversa com “{contato}” no WhatsApp. Não escrevi nada."
         if len(candidatos) > 1:
             self.c.update(etapa="escolher", candidatos=candidatos)
@@ -180,12 +187,12 @@ class Dialogo:
             lido = wa.rascunho(self.c["titulo"], texto, substituir=substituir)
         except Exception as e:  # Falha do WhatsApp: já explica onde parou
             self.log(f"[whatsapp] parou no rascunho: {type(e).__name__}")
-            self.c = None
+            self.c, self.parado = None, time.monotonic()
             return f"{e}" if type(e).__name__ == "Falha" else f"O WhatsApp não respondeu como esperado ({e}). Não enviei nada."
         self.c.update(etapa="confirmar", texto=lido)
         self.log("[whatsapp] rascunho conferido no campo da conversa; aguardando confirmação")
-        quem = f"{self.c['titulo']} (sua própria conversa)" if self.c.get("voce") else self.c["titulo"]
-        return f"Rascunho pronto. Enviar “{lido}” para {quem}?"
+        quem = f"da sua própria conversa ({self.c['titulo']})" if self.c.get("voce") else f"da conversa com {self.c['titulo']}"
+        return f"O texto “{lido}” já está no campo {quem}. Posso enviar?"
 
     def _enviar(self):
         wa = self.abrir_whatsapp()
@@ -196,6 +203,7 @@ class Dialogo:
             estado, frase = wa.enviar(titulo, texto)
         except Exception as e:
             self.log(f"[whatsapp] envio não feito: {type(e).__name__}")
+            self.parado = time.monotonic()
             return f"{e}" if type(e).__name__ == "Falha" else f"Não enviei: {e}"
         self.ultimo = titulo
         if estado == "incerto":
@@ -208,8 +216,8 @@ class Dialogo:
         if c.get("etapa") == "confirmar" and c.get("titulo"):
             try:
                 if self.abrir_whatsapp().apagar(c["titulo"], c["texto"]):
-                    return "Cancelado. Tirei o rascunho do campo e não enviei nada."
+                    return "Beleza, cancelei. Tirei o texto do campo e não enviei nada."
             except Exception:
                 pass
-            return "Cancelado. Não enviei nada; o rascunho pode ter ficado no campo."
-        return "Cancelado. Não enviei nada."
+            return "Beleza, cancelei e não enviei nada. O texto pode ter ficado no campo."
+        return "Beleza, cancelei. Não enviei nada."
