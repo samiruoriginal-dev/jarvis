@@ -13,6 +13,10 @@ Depois: `Agora transforma isso em dez perguntas e coloca o gabarito no final.` �
   (pegue em http://localhost:3001 → Keys). A chave fica no Gerenciador de Credenciais do Windows (“Jarvis/FreeLLMAPI”), nunca em arquivo ou log.
   Botão **Testar FreeLLMAPI** lista os modelos.
 - *Modelo local*: `qwen3:14b` (Ollama). Sem chave, tudo roda local (mais lento).
+- *Pesquisa web*: ligada por padrão. Para notícias, tempo, cotações e fatos recentes, o Jarvis consulta o
+  DuckDuckGo (sem chave) e responde citando a fonte de forma curta. A consulta sai do PC para o DuckDuckGo e os
+  resultados vão ao provedor que responde (local ou remoto, conforme a escolha). Dá para desligar em
+  Configurações → “Permitir pesquisa web”; desligada, ele diz que não consegue confirmar dados atuais.
 
 **Uso:** clique em **Microfone** e fale (a onda mostra o que o microfone capta). Ele envia **2 segundos depois da sua última palavra**
 (aparece “Enviando em 4… 3… 2… 1…”; se você voltar a falar, a contagem some e tudo vira uma mensagem só). Ventilador, chiado e
@@ -28,6 +32,8 @@ Com o JARVIS minimizado aparece um painel pequeno no canto (onda, contagem, aç�
 **No PC:** “Abre o Bloco de Notas e escreve uma lista com…”, “Salva isso em Documentos como …” (confere o arquivo no disco),
 “Abre o Roblox Studio. Agora volta pra janela anterior”, “Coloca o volume em 30%. Agora abaixa mais um pouco”,
 “Pausa a música / continua / próxima faixa”, “Procura em Downloads o PDF mais recente e abre”.
+**Na web:** “Jarvis, como está o tempo hoje?”, “Qual a cotação do dólar?”, “Quais as notícias de hoje?” —
+ele pesquisa, lê os resultados e cita a fonte; se a busca falhar, diz que não deu para confirmar.
 Pastas pessoais (Downloads, Área de Trabalho…) são liberadas em Configurações → *Pastas pessoais*; liberar acesso local
 **não** libera envio ao FreeLLMAPI. Para sobrescrever ou excluir, ele diz o nome e espera “sim” (por voz ou botão).
 

@@ -1717,6 +1717,7 @@ Fala nova: “{t}”"""}]
         fala = tk.BooleanVar(value=self.cfg.get("falar_sempre", False)); sw["falar_sempre"] = fala
         auto = tk.BooleanVar(value=self.cfg.get("parar_sozinho", True)); sw["parar_sozinho"] = auto
         escuta = tk.BooleanVar(value=self.cfg.get("atender_jarvis", False)); sw["atender_jarvis"] = escuta
+        busca_web = tk.BooleanVar(value=self.cfg.get("pesquisa_web", True)); sw["pesquisa_web"] = busca_web
         field("Atalho global (começa a ouvir; enquanto falo ou trabalho, interrompe)", "atalho", value=self.cfg.get("atalho") or "ctrl+alt+j")
         lab("Voz do JARVIS")
         nomes = voz.vozes()
@@ -1741,7 +1742,8 @@ Fala nova: “{t}”"""}]
               value=f"{self.mic.espera_s:g}")
         for t, v in (("Enviar sozinho depois desse silêncio", auto),
                      ("Atender por “Jarvis” (microfone sempre aberto, só reage depois do nome)", escuta),
-                     ("Usar o FreeLLMAPI para trabalho pesado", uso), ("Falar todas as respostas (não só quando eu falo)", fala)):
+                     ("Usar o FreeLLMAPI para trabalho pesado", uso), ("Falar todas as respostas (não só quando eu falo)", fala),
+                     ("Permitir pesquisa web (a consulta sai do PC para o DuckDuckGo)", busca_web)):
             tk.Checkbutton(body, text=t, variable=v, bg=BG, fg=FG, selectcolor=PANEL, activebackground=BG,
                            activeforeground=FG).pack(anchor="w", padx=14, pady=(6, 0))
         tk.Frame(body, bg=BG, height=self.px(12)).pack()
@@ -1763,7 +1765,7 @@ Fala nova: “{t}”"""}]
             except ValueError:
                 novo["espera_s"] = self.mic.espera_s
             novo.update(pastas=pastas, usar_remoto=uso.get(), falar_sempre=fala.get(), parar_sozinho=auto.get(), voz=vz.get(),
-                        atender_jarvis=escuta.get(),
+                        atender_jarvis=escuta.get(), pesquisa_web=busca_web.get(),
                         microfone="" if mic.get() == mics[0] else mic.get())
             return novo
         def msg(t, cor=DIM):
