@@ -1719,6 +1719,7 @@ Fala nova: “{t}”"""}]
         escuta = tk.BooleanVar(value=self.cfg.get("atender_jarvis", False)); sw["atender_jarvis"] = escuta
         busca_web = tk.BooleanVar(value=self.cfg.get("pesquisa_web", True)); sw["pesquisa_web"] = busca_web
         field("Atalho global (começa a ouvir; enquanto falo ou trabalho, interrompe)", "atalho", value=self.cfg.get("atalho") or "ctrl+alt+j")
+        field("Sua cidade, para o tempo (ex.: Campinas, SP)", "cidade", value=self.cfg.get("cidade") or "")
         lab("Voz do JARVIS")
         nomes = voz.vozes()
         vz = ttk.Combobox(body, values=nomes, state="readonly"); sw["voz"] = vz
@@ -1743,7 +1744,7 @@ Fala nova: “{t}”"""}]
         for t, v in (("Enviar sozinho depois desse silêncio", auto),
                      ("Atender por “Jarvis” (microfone sempre aberto, só reage depois do nome)", escuta),
                      ("Usar o FreeLLMAPI para trabalho pesado", uso), ("Falar todas as respostas (não só quando eu falo)", fala),
-                     ("Permitir pesquisa web (a consulta sai do PC para o DuckDuckGo)", busca_web)):
+                     ("Permitir consultas na internet: pesquisa, tempo e cotação (a consulta sai do PC)", busca_web)):
             tk.Checkbutton(body, text=t, variable=v, bg=BG, fg=FG, selectcolor=PANEL, activebackground=BG,
                            activeforeground=FG).pack(anchor="w", padx=14, pady=(6, 0))
         tk.Frame(body, bg=BG, height=self.px(12)).pack()
@@ -1760,6 +1761,7 @@ Fala nova: “{t}”"""}]
             for k in ("remoto_url", "remoto_modelo", "modelo_local"):
                 novo[k] = sw[k].get().strip()
             novo["atalho"] = sw["atalho"].get().strip().lower() or "ctrl+alt+j"
+            novo["cidade"] = sw["cidade"].get().strip()
             try:
                 novo["espera_s"] = min(8.0, max(1.0, float(sw["espera_s"].get().replace(",", "."))))
             except ValueError:
