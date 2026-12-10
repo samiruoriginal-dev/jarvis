@@ -8,7 +8,9 @@ try:
 except Exception:
     psutil = None
 import core, voz
+import plataforma
 from hologram import HologramSphere
+SO = "Windows" if plataforma.WINDOWS else "sistema"
 
 BG, PANEL, PANEL_ALT, LINE, LINE_HI = "#03060d", "#070d18", "#0b1424", "#122a40", "#1e476b"
 FG, DIM, CYAN, CYAN_D, AMBER, GREEN = "#e2eff8", "#6f869e", "#3fd7ff", "#1a6885", "#ffb547", "#3ee8a5"
@@ -565,7 +567,7 @@ class App:
         try:
             cpu = psutil.cpu_percent(interval=None)
             ram = psutil.virtual_memory()
-            disk = psutil.disk_usage(os.path.splitdrive(os.getcwd())[0] + "\\")
+            disk = psutil.disk_usage(os.path.splitdrive(os.getcwd())[0] + "\\" if plataforma.WINDOWS else "/")
             dados = {
                 "cpu": (cpu, f"{cpu:.0f}%"),
                 "ram": (ram.percent, f"{ram.used / (1024 ** 3):.1f}/{ram.total / (1024 ** 3):.0f}G"),
@@ -653,9 +655,14 @@ class App:
             err = core.ollama_ok(self.cfg)
             if err and "desligado" in err:
                 self.progress("Ligando o Ollama…")
-                exe = shutil.which("ollama") or os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe")
+                exe = shutil.which("ollama") or (os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe")
+                                                 if plataforma.WINDOWS else "ollama")
                 try:
-                    subprocess.Popen([exe, "serve"], creationflags=subprocess.CREATE_NO_WINDOW)
+                    if plataforma.WINDOWS:
+                        subprocess.Popen([exe, "serve"], creationflags=subprocess.CREATE_NO_WINDOW)
+                    else:  # Linux: separado do JARVIS, sem prender o terminal
+                        subprocess.Popen([exe, "serve"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, start_new_session=True)
                 except OSError:
                     return "O Ollama não está instalado. Instale em ollama.com e rode: ollama pull " + self.cfg["modelo_local"]
                 fim = time.time() + 15  # no máximo 15 s esperando o Ollama subir
@@ -866,10 +873,10 @@ class App:
             t = self.last_text
             self.add_buttons([("Tentar de novo", lambda: self.send(t)), ("Abrir Configurações", self.open_settings)])
         if self.pending_choices:
-            self.add_buttons([(Path(p).parent.name + "\\" + Path(p).name,
+            self.add_buttons([(Path(p).parent.name + os.sep + Path(p).name,
                                lambda p=p: self.send(f"Quero este: {p}")) for p in self.pending_choices])
         elif self.actions:
-            self.add_buttons([(l, lambda p=p: os.startfile(p)) for l, p in list(self.actions.items())[-3:]])
+            self.add_buttons([(l, lambda p=p: plataforma.abrir(p)) for l, p in list(self.actions.items())[-3:]])
         if self.via_voz or self.cfg.get("falar_sempre"):  # erros também são ditos: você pode estar em outro programa
             self.speak_pending = True
             self.falante.falar(msg)  # o estado vira "Falando" quando a reprodução começa de fato
@@ -953,7 +960,7 @@ Fala nova: “{t}”"""}]
             self.speak_pending = False
             if self.state in ("falando", "pensando") and not self.busy:
                 self.set_state("pronto")
-            self.say(f"A voz do Windows falhou: {det}. A resposta continua aqui no texto.", "warn")
+            self.say(f"A voz {voz.SISTEMA} falhou: {det}. A resposta continua aqui no texto.", "warn")
             msg = self.him.cget("text")
             self.add_buttons([("Tentar falar de novo", lambda: self.falante.falar(msg))])
 
@@ -1004,7 +1011,7 @@ Fala nova: “{t}”"""}]
         try:
             self.mic.iniciar(self.cfg.get("microfone") or None, wav=wav, auto=self.cfg.get("parar_sozinho", True))
         except Exception as e:
-            self.say(f"Não consegui abrir o microfone “{self.cfg.get('microfone') or 'padrão do Windows'}”: {e}", "warn")
+            self.say(f"Não consegui abrir o microfone “{self.cfg.get('microfone') or 'padrão do ' + SO}”: {e}", "warn")
             return self.add_buttons([("Abrir Configurações", self.open_settings)])
         self.recording = True
         self.write_log(f"[microfone] {self.mic.nome}")
@@ -1041,7 +1048,7 @@ Fala nova: “{t}”"""}]
             return
         if not t:
             self.write_log(f"[sem envio] {motivo}")
-            nome = self.mic.nome or "padrão do Windows"
+            nome = self.mic.nome or "padrão do " + SO
             self.say(f"Não ouvi nada: {motivo} (microfone: {nome}).", "warn")
             self.add_buttons([("Tentar de novo", self.toggle_mic), ("Abrir Configurações", self.open_settings)])
             if self.roteiro:
@@ -1246,6 +1253,17 @@ Fala nova: “{t}”"""}]
             vk = ord(k.upper()) if len(k) == 1 else {f"f{i}": 0x6F + i for i in range(1, 13)}.get(k) or {"espaco": 0x20, "space": 0x20}[k]
         except KeyError:
             return self.say(f"Atalho inválido: “{txt}”. Use algo como ctrl+alt+j.", "warn")
+        if not plataforma.WINDOWS:  # Linux (X11): XGrabKey no lugar do RegisterHotKey
+            import pc
+            if getattr(self, "_hk_parar", None):
+                self._hk_parar()
+            try:
+                self._hk_parar, erro = pc.atalho_global(partes[:-1], k, lambda: self.q.put((None, "call", self.atalho)))
+            except Exception as e:
+                self._hk_parar, erro = None, f"sem acesso à tela ({e})"
+            if erro:
+                return self.say(f"Não consegui ligar o atalho {txt}: {erro}. Escolha outro nas Configurações.", "warn")
+            return self.write_log(f"[atalho] {txt} registrado")
         u32 = ctypes.windll.user32
         if getattr(self, "_hk_tid", None):  # troca de atalho: encerra a thread anterior
             u32.PostThreadMessageW(self._hk_tid, 0x0012, 0, 0)
@@ -1274,8 +1292,8 @@ Fala nova: “{t}”"""}]
         try:
             import pystray
             from PIL import Image, ImageDraw
-        except ImportError:
-            return self.write_log("[bandeja] pystray não instalado")
+        except (ImportError, ValueError) as e:  # no Linux sem GTK/AppIndicator o pystray dá ValueError ao importar
+            return self.write_log(f"[bandeja] pystray indisponível ({e})")
         def img(on):
             im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
             d = ImageDraw.Draw(im)
@@ -1290,7 +1308,13 @@ Fala nova: “{t}”"""}]
         menu = pystray.Menu(pystray.MenuItem("Atender por “Jarvis”", alterna, checked=lambda _: self.escuta, default=True),
                             pystray.MenuItem("Mostrar JARVIS", mostrar), pystray.MenuItem("Sair", sair))
         self.tray = pystray.Icon("jarvis", self._img[False], "JARVIS", menu)
-        self.tray.run_detached()
+        try:
+            self.tray.run_detached()
+        except Exception as e:  # Linux sem bandeja (alguns GNOME sem a extensão AppIndicator): segue sem o ícone
+            if plataforma.WINDOWS:
+                raise
+            self.tray = None
+            return self.write_log(f"[bandeja] indisponível neste desktop: {e}")
         self.atualiza_bandeja()
 
     def atualiza_bandeja(self):
@@ -1302,7 +1326,12 @@ Fala nova: “{t}”"""}]
 
     def sair(self):
         if getattr(self, "tray", None):
-            self.tray.stop()
+            try:
+                self.tray.stop()
+            except Exception as e:  # Linux sem serviço de notificações: o pystray reclama ao fechar
+                if plataforma.WINDOWS:
+                    raise
+                self.write_log(f"[bandeja] ao fechar: {e}")
         self.mic.parar(); self.falante.parar()
         self.root.destroy()
 
@@ -1316,6 +1345,9 @@ Fala nova: “{t}”"""}]
         self.mini_lbl = tk.Label(p, text="", fg=FG, bg=PANEL, font=("Segoe UI", 9), anchor="w", width=40)
         self.mini_lbl.pack(fill="x", padx=8, pady=(0, 6))
         p.update_idletasks()
+        if not plataforma.WINDOWS:  # Linux: overrideredirect já deixa o painel fora do gerenciador de janelas (não rouba o foco)
+            self.mini_hwnd, self.mini_visivel = p.winfo_id(), None
+            return self._mostrar_painel(False)
         h = ctypes.windll.user32.GetParent(p.winfo_id())
         GWL_EXSTYLE, NOACT, TOOL = -20, 0x08000000, 0x00000080  # nunca rouba o foco; fora da barra de tarefas
         ctypes.windll.user32.SetWindowLongW(h, GWL_EXSTYLE, ctypes.windll.user32.GetWindowLongW(h, GWL_EXSTYLE) | NOACT | TOOL)
@@ -1335,7 +1367,10 @@ Fala nova: “{t}”"""}]
     def painel(self):
         if not getattr(self, "mini", None):
             return
-        fora = ctypes.windll.user32.GetForegroundWindow() != int(self.root.wm_frame(), 16) or self.root.state() == "iconic"
+        if plataforma.WINDOWS:
+            fora = ctypes.windll.user32.GetForegroundWindow() != int(self.root.wm_frame(), 16) or self.root.state() == "iconic"
+        else:  # Linux: o Tk sabe se alguma janela do JARVIS tem o foco
+            fora = self.root.focus_displayof() is None or self.root.state() == "iconic"
         c = self.agent.wa.c if self.agent.aguardando_mensagem() else None  # cópia local: outra thread pode zerar
         etapa = c.get("etapa") if c else None
         espera = ("Aguardando sua confirmação" if self.voz_ask or etapa == "confirmar" else
@@ -1423,6 +1458,9 @@ Fala nova: “{t}”"""}]
         from PIL import ImageGrab
         top = [c for c in self.root.winfo_children() if isinstance(c, tk.Toplevel) and c is not getattr(self, "mini", None)]
         w = top[-1] if top else self.root
+        if not plataforma.WINDOWS:  # Linux: os pixels da área da janela
+            x, y = w.winfo_rootx(), w.winfo_rooty()
+            return ImageGrab.grab(bbox=(x, y, x + w.winfo_width(), y + w.winfo_height())).save(path)
         ImageGrab.grab(window=int(w.wm_frame(), 16)).save(path)  # a janela, mesmo se coberta
 
     def _botoes(self, r):
@@ -1669,9 +1707,9 @@ Fala nova: “{t}”"""}]
 
         lab("Microfone")
         try:
-            mics = ["Padrão do Windows"] + voz.Microfone.dispositivos()
+            mics = [f"Padrão do {SO}"] + voz.Microfone.dispositivos()
         except Exception:
-            mics = ["Padrão do Windows"]
+            mics = [f"Padrão do {SO}"]
         mic = ttk.Combobox(body, values=mics, state="readonly"); sw["microfone"] = mic
         mic.set(self.cfg.get("microfone") or mics[0]); mic.pack(fill="x", padx=14)
         meter = tk.Canvas(body, bg=PANEL, height=self.px(56), highlightthickness=1, highlightbackground=LINE)

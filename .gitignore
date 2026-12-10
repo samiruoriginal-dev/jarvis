@@ -8,3 +8,4 @@ rascunhos/
 node_modules/
 .gemini.dpapi
 @AutomationLog.txt
+.venv/

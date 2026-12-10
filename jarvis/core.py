@@ -2,6 +2,7 @@
 import ctypes, ctypes.wintypes as w, difflib, json, os, re, shutil, subprocess, threading, time, unicodedata, urllib.request, urllib.error, webbrowser
 from datetime import datetime, timedelta
 from pathlib import Path
+import plataforma  # no Linux, faz o `import pc` abaixo usar o pc_linux.py
 import pc
 import codex_cli
 import memoria
@@ -10,8 +11,8 @@ import sqlite3
 from contextlib import closing
 from urllib.parse import quote, urlencode
 
-APP_DIR = Path(os.environ.get("JARVIS_HOME") or Path(os.environ.get("APPDATA", Path.home())) / "Jarvis")  # JARVIS_HOME: testes isolados
-DRAFTS = (APP_DIR if os.environ.get("JARVIS_HOME") else Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Jarvis") / "rascunhos"
+APP_DIR = Path(os.environ.get("JARVIS_HOME") or plataforma.pasta_config())  # JARVIS_HOME: testes isolados
+DRAFTS = (APP_DIR if os.environ.get("JARVIS_HOME") else plataforma.pasta_dados()) / "rascunhos"
 CONFIG_FILE = APP_DIR / "config.json"
 PROVEDORES = ("Automático", "Gemini", "Codex", "Ollama")
 DEFAULT_CONFIG = {
@@ -23,7 +24,8 @@ DEFAULT_CONFIG = {
     "usar_remoto": True,
     "pesquisa_web": True,  # pesquisa, tempo e cotação saem do PC (DuckDuckGo, Open-Meteo, AwesomeAPI); dá para desligar
     "cidade": "",          # cidade padrão para o tempo, ex: "Campinas, SP"
-    "pastas": [{"caminho": str(Path.home() / "Documents"), "remoto": False}],
+    "pastas": [{"caminho": str(Path.home() / "Documents" if plataforma.WINDOWS else
+                            pc.pasta_conhecida("Documentos") or Path.home() / "Documents"), "remoto": False}],
     "voz_resposta": True,
     "whisper_modelo": "small",
     "espera_s": 4.0,     # silêncio depois da última palavra antes de enviar (você escolheu 4 s)
@@ -152,7 +154,7 @@ class _CRED(ctypes.Structure):
                 ("TargetAlias", w.LPWSTR), ("UserName", w.LPWSTR)]
 
 CRED_TARGET = "Jarvis/FreeLLMAPI" + ("-teste" if os.environ.get("JARVIS_HOME") else "")
-_adv = ctypes.WinDLL("advapi32", use_last_error=True)
+_adv = ctypes.WinDLL("advapi32", use_last_error=True) if plataforma.WINDOWS else None
 
 
 CODEX_TARGET = CRED_TARGET.replace("FreeLLMAPI", "Codex")
@@ -178,6 +180,14 @@ def get_key(target=CRED_TARGET):
         return ctypes.string_at(p.contents.CredentialBlob, p.contents.CredentialBlobSize).decode("utf-8")
     finally:
         _adv.CredFree(p)
+
+
+if not plataforma.WINDOWS:  # Linux: chaveiro do sistema (Secret Service), mesmos nomes de chave
+    def set_key(value, target=CRED_TARGET):
+        plataforma.set_key(value, target)
+
+    def get_key(target=CRED_TARGET):
+        return plataforma.get_key(target)
 
 
 # ---------- utilidades ----------
@@ -258,6 +268,8 @@ def get_gemini_key():
     if key or os.environ.get("JARVIS_HOME"):
         return key
     path = Path(__file__).with_name(".gemini.dpapi")
+    if not plataforma.WINDOWS:
+        return ""  # o arquivo .dpapi é do Windows; no Linux a chave fica só no chaveiro
     try:
         encrypted = path.read_bytes()
     except OSError:
@@ -364,6 +376,8 @@ def nome_do_app(nome):
 def find_program(name):
     name = nome_do_app(name)
     n = norm(name).strip(" .!?")
+    if not plataforma.WINDOWS:  # Linux: atalhos .desktop e equivalentes ("bloco de notas" → editor de texto)
+        return plataforma.achar_programa(name, norm, tokens, lambda t, ws: bool(difflib.get_close_matches(t, ws, 1, 0.8)))
     if n in ALIASES:
         return ALIASES[n], name
     roots = [Path(os.environ.get(env, "")) / "Microsoft/Windows/Start Menu/Programs"
@@ -415,6 +429,7 @@ def find_program(name):
 
 
 # ---------- o agente ----------
+SO = "Windows" if plataforma.WINDOWS else "Linux"
 TOOLS = [
     {"name": "memorizar", "description": "Grava algo que o usuário pediu para lembrar: estilo de resposta, preferência, projeto, decisão, tarefa pendente ou fato. Também use para pedidos informais de mudar de personalidade. Nunca registre uma inferência sobre o usuário.",
      "parameters": {"type": "object", "properties": {"tipo": {"type": "string", "enum": ["estilo", "preferencia", "projeto", "decisao", "tarefa", "fato"]}, "conteudo": {"type": "string"}}, "required": ["tipo","conteudo"]}},
@@ -454,9 +469,9 @@ TOOLS = [
                                                     "pasta": {"type": "string", "description": "pasta: 'Documentos', 'Downloads', 'Área de Trabalho' ou caminho"}}, "required": ["nome", "pasta"]}},
     {"name": "alternar_janela", "description": "Traz uma janela para a frente: 'anterior' (a de antes da atual) ou o nome de um programa/janela aberta.",
      "parameters": {"type": "object", "properties": {"alvo": {"type": "string"}}, "required": ["alvo"]}},
-    {"name": "volume", "description": "Ajusta o volume do Windows. Use nivel para valor absoluto (0-100) ou mudar para relativo (+10/-10).",
+    {"name": "volume", "description": "Ajusta o volume do " + SO + ". Use nivel para valor absoluto (0-100) ou mudar para relativo (+10/-10).",
      "parameters": {"type": "object", "properties": {"nivel": {"type": "integer"}, "mudar": {"type": "integer"}, "mudo": {"type": "boolean"}}}},
-    {"name": "midia", "description": "Controla a música/vídeo tocando no Windows.",
+    {"name": "midia", "description": "Controla a música/vídeo tocando no " + SO + ".",
      "parameters": {"type": "object", "properties": {"acao": {"type": "string", "enum": ["pausar", "continuar", "proxima", "anterior", "estado"]}}, "required": ["acao"]}},
     {"name": "arquivos_recentes", "description": "Lista os arquivos mais recentes de uma pasta liberada (ex.: Downloads), opcionalmente de um tipo, e abre o mais recente se pedido.",
      "parameters": {"type": "object", "properties": {"pasta": {"type": "string"}, "extensao": {"type": "string", "description": "ex: pdf"},
@@ -506,7 +521,7 @@ TOOLS = [
 ]
 TOOL_SPECS = [{"type": "function", "function": t} for t in TOOLS]
 
-SYSTEM = """Você é JARVIS, assistente pessoal no Windows do usuário, em português do Brasil.
+SYSTEM = f"""Você é JARVIS, assistente pessoal no {SO} do usuário, em português do Brasil.
 Personalidade: brasileiro, informal, direto e tranquilo; humor leve só quando combinar. Fale como gente: "beleza", "já abri",
 e "quer que eu continue?" só quando ainda houver etapa por fazer. Nunca chame o usuário de "senhor". Sem gíria forçada, bordão repetido, elogio automático
 nem "como posso ajudar". Exemplos do tom: "Achei dois arquivos. Quer o de hoje ou o de ontem?"; "O WhatsApp abriu. Pra quem vai a mensagem?".
@@ -756,7 +771,7 @@ class Agent:
         if not p.exists():
             return f"Não achei {p}: o arquivo não existe."
         antes = set(pc.janelas())
-        os.startfile(str(p))
+        plataforma.abrir(str(p))
         self.ui.opened(str(p))
         nome = norm(p.stem if p.is_file() else p.name)[:25]
         h = pc.esperar_janela(lambda x: nome in norm(pc.titulo(x)), antes, timeout=8)
@@ -780,13 +795,22 @@ class Agent:
         if not re.fullmatch(r"[1-9][0-9]{7,14}", numero) or not texto.strip():
             return "Preciso do telefone com código do país, DDD e número, e do texto da mensagem."
         self.check_cancel()
-        os.startfile("whatsapp://send?" + urlencode({"phone": numero, "text": texto}))
-        return "Solicitei ao WhatsApp que abra o rascunho. Confira a conversa e pressione Enviar."
+        if plataforma.WINDOWS:
+            os.startfile("whatsapp://send?" + urlencode({"phone": numero, "text": texto}))
+            return "Solicitei ao WhatsApp que abra o rascunho. Confira a conversa e pressione Enviar."
+        plataforma.abrir("https://web.whatsapp.com/send?" + urlencode({"phone": numero, "text": texto}))  # Linux: WhatsApp Web
+        return "Pedi ao navegador que abra o rascunho no WhatsApp Web. Confira a conversa e pressione Enviar."
 
     def t_enviar_email(self, endereco, assunto, texto):
         endereco = endereco.strip()
         if not re.fullmatch(r"[\w.+-]+@[\w.-]+\.[\w-]+", endereco) or not texto.strip():
             return "Preciso de um endereço de e-mail e do texto da mensagem."
+        if not plataforma.WINDOWS:  # Linux: sem Outlook; abre o rascunho no programa de e-mail padrão (mailto)
+            if not self.ui.ask(f"Abrir um rascunho de e-mail para {endereco}? Assunto: {assunto}. Mensagem: {texto}"):
+                return "Rascunho cancelado."
+            self.check_cancel()
+            plataforma.abrir("mailto:" + quote(endereco) + "?" + urlencode({"subject": assunto, "body": texto}, quote_via=quote))
+            return "Abri o rascunho no programa de e-mail; NÃO FOI ENVIADO: diga que é só conferir e apertar Enviar."
         if not self.ui.ask(f"Enviar pelo Outlook para {endereco}? Assunto: {assunto}. Mensagem: {texto}"):
             return "Envio cancelado."
         self.check_cancel()
@@ -803,10 +827,12 @@ class Agent:
             return self.t_blender("abrir")
         target, label = find_program(nome)
         if not target:
-            return f"Não achei um programa chamado “{nome}” no menu Iniciar."
+            return f"Não achei um programa chamado “{nome}” {'no menu Iniciar' if plataforma.WINDOWS else 'nos aplicativos instalados'}."
         antes = set(pc.janelas())
         try:
-            if target.startswith("shell:AppsFolder"):
+            if not plataforma.WINDOWS:
+                plataforma.lancar(target)  # Linux: atalho .desktop ou executável
+            elif target.startswith("shell:AppsFolder"):
                 subprocess.Popen(["explorer.exe", target])
             else:
                 os.startfile(target)
@@ -815,6 +841,8 @@ class Agent:
                 return f"A abertura de {label} foi cancelada no Windows."
             raise
         exe = Path(target).name.lower() if target.lower().endswith(".exe") else ""
+        if not plataforma.WINDOWS:
+            exe = plataforma.exe_do_programa(target) or ""
         alvo = [t for t in tokens(label)] or [norm(label)]
         def combina(h):
             processo = pc.exe_de(h).lower()
@@ -838,6 +866,8 @@ class Agent:
 
     def _exe_de_nome(self, nome):
         alvo, _ = find_program(nome)  # "Bloco de Notas" → notepad.exe, com o Windows em qualquer idioma
+        if not plataforma.WINDOWS:
+            return plataforma.exe_do_programa(alvo)  # Linux: "bloco de notas" → mousepad/gedit…
         return Path(alvo).name.lower() if alvo and alvo.lower().endswith(".exe") else None
 
     def _janela(self, nome=None):
@@ -861,7 +891,8 @@ class Agent:
         h = self._janela(janela)
         texto = texto.replace("\\n", "\n")
         atual = (pc.texto_de(h) or "").strip()
-        if atual and pc.exe_de(h) == "notepad.exe":  # Bloco de Notas reabre abas antigas: usa um documento novo
+        if atual and pc.exe_de(h) in ("notepad.exe", "mousepad", "gedit", "gnome-text-editor", "kate", "kwrite", "xed", "pluma"):
+            # Bloco de Notas (e os editores do Linux) reabrem abas antigas: usa um documento novo
             ok, msg = pc.novo_documento(h)
             if not ok:
                 return "Parei antes de escrever: " + msg
@@ -905,7 +936,7 @@ class Agent:
             if not h:
                 return f"Não achei uma janela aberta de “{alvo}”."
         if not pc.focar(h):
-            return f"Tentei trazer “{pc.titulo(h)}”, mas o Windows não deixou ela vir para a frente."
+            return f"Tentei trazer “{pc.titulo(h)}”, mas o {SO} não deixou ela vir para a frente."
         return f"Janela em primeiro plano: “{pc.titulo(h)}”."
 
     def t_volume(self, nivel=None, mudar=None, mudo=None):
@@ -917,7 +948,7 @@ class Agent:
         final = pc.definir_volume(alvo)
         self.ultimo_ajuste = ("volume", (int(mudar) if mudar else (-10 if alvo < atual else 10)))
         if final != max(0, min(100, alvo)):
-            return f"Pedi {alvo}%, mas o Windows ficou em {final}%."
+            return f"Pedi {alvo}%, mas o {SO} ficou em {final}%."
         return f"Volume em {final}%."
 
     def t_midia(self, acao):
@@ -937,7 +968,7 @@ class Agent:
             if len(arqs) > 1 and arqs[0].stat().st_mtime - arqs[1].stat().st_mtime < 120:
                 self.ui.choices([str(a) for a in arqs[:2]])
                 return f"AMBIGUO — dois arquivos{tipo} de quase o mesmo horário; pergunte qual, citando só os nomes:\n{arqs[0]}\n{arqs[1]}"
-            os.startfile(str(arqs[0]))
+            plataforma.abrir(str(arqs[0]))
             self.ui.opened(str(arqs[0]))
             return f"Aberto: {arqs[0].name} (o mais recente{tipo} em {p.name})."
         return f"Mais recentes{tipo} em {p}:\n" + lista
@@ -1094,6 +1125,9 @@ class Agent:
         if not h:
             return "Não achei nenhuma janela de navegador aberta."
         texto = tela.texto_principal(h, 8000)
+        if not texto and not plataforma.WINDOWS:  # Linux sem acessibilidade no navegador: lê a parte visível pelo OCR
+            img = tela.captura(h)
+            texto = re.sub(r"\s+", " ", tela.ocr(img))[:8000] if img is not None else ""
         if not texto:
             return f"Não consegui ler o conteúdo da aba “{pc.titulo(h)}” ({pc.exe_de(h)})."
         self.ui.progress(f"Li a página “{pc.titulo(h)[:60]}”.")
@@ -1264,6 +1298,12 @@ class Agent:
     def run(self, text):
         self._tl.gen = self.gen
         self.turn_docs = set()
+        if not plataforma.WINDOWS:  # Linux: sem WhatsApp Desktop, pedido com número vira rascunho no WhatsApp Web
+            rascunho = self.whatsapp_por_numero(text)
+            if rascunho is not None:
+                self.registrar_turno(text, rascunho)
+                self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": rascunho}]
+                return rascunho
         mensagem = self.wa.tratar(text)
         if mensagem is not None:
             self.registrar_turno(text, mensagem)
@@ -1284,6 +1324,25 @@ class Agent:
         msgs = [{"role": "system", "content": SYSTEM + self.state() + contexto}] + recentes + [{"role": "user", "content": text}]
         self.history.append({"role": "user", "content": text})
         return self._loop(msgs)
+
+    def whatsapp_por_numero(self, text):
+        """“manda (uma mensagem) no WhatsApp para 11 91234-5678 dizendo oi” → rascunho no WhatsApp Web, sem o modelo.
+        Devolve None se a fala não é um pedido de WhatsApp com número."""
+        import dialogo_whatsapp as dw
+        t = re.sub(r"^jarvis[,!\s]+", "", text.strip(), flags=re.I)
+        if not re.match(dw.VERBO + r"\b", t, re.I) or not (re.search(dw.WHATS, t, re.I) or dw.PEDIDO.match(t)):
+            return None
+        m = re.search(r"\+?\d[\d\s().-]{7,}\d", t)
+        if not m:
+            return None
+        numero = re.sub(r"\D", "", m[0])
+        if len(numero) in (10, 11):  # DDD + número: acrescenta o código do Brasil
+            numero = "55" + numero
+        sep = re.search(dw.SEP, t[m.end():], re.I)
+        texto = t[m.end():][sep.end():].strip(" \"“”'") if sep else ""
+        if not texto:
+            return "Qual é o texto da mensagem? Diga, por exemplo: “manda no WhatsApp para 11 91234-5678 dizendo oi”."
+        return self.t_mensagem_whatsapp(numero, texto)
 
     def resume(self, modo):
         msgs, call = self.pending
@@ -1549,6 +1608,8 @@ class Agent:
             if not nome:
                 return "Diga o nome do fluxo que você salvou no Power Automate."
             self.check_cancel()
+            if not plataforma.WINDOWS:
+                return "O Power Automate só existe no Windows; no Linux não consigo rodar fluxos dele."
             url = "ms-powerautomate:/console/flow/run?" + urlencode({"workflowName": nome}, quote_via=quote)
             try:
                 os.startfile(url)
@@ -1626,7 +1687,9 @@ Agent.fast_pc = _fast_pc
 FEITO = re.compile(r"\b(abert[oa]s?|fechad[oa]s?|iniciad[oa]|configurad[oa]|agendad[oa]|tocando|pausad[oa]|ajustad[oa]|enviad[oa]|lembrete (?:criado|definido|configurado)|lembrei que|vou te lembrar|troquei|enviei|mandei|cliquei|escrevi|salvei|apaguei|abri"
                    r"|(?:criad|movid|girad|renderizad|apagad|removid|mudad|trocad|pintad|renomead|redimensionad|aumentad|diminuid)[oa]s?"
                    r"|criei|movi|girei|renderizei|pintei|renomeei|coloquei)\b")  # dito sem ferramenta = inventado
-NAVEGADORES = {"msedge.exe", "chrome.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe"}
+NAVEGADORES = {"msedge.exe", "chrome.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe",
+               "firefox", "firefox-esr", "firefox-bin", "chrome", "chromium", "chromium-browser", "brave", "brave-browser",
+               "opera", "vivaldi-bin", "msedge", "microsoft-edge"}  # nomes no Linux
 FALHA = ("Parei", "ERRO", "Não ", "FALHOU", "Mandei abrir", "Tentei")  # começo das saídas de ferramenta que falharam
 SO_LEITURA = {"buscar_arquivos", "ler_arquivo", "ver_tela", "ler_pagina", "listar_lembretes", "pesquisar_web", "tempo_agora", "cotacao"}  # não viram "ação concluída" na memória
 ONLINE = {"pesquisar_web", "tempo_agora", "cotacao"}                     # o pedido sai do PC

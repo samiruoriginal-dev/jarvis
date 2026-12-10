@@ -52,3 +52,36 @@ Ele pede confirmação antes de excluir, sobrescrever ou enviar conteúdo de pas
 Se o FreeLLMAPI cair, aparecem **Tentar de novo** e **Fazer no modelo local**; nada do que foi feito se perde.
 
 Rascunhos: `%LOCALAPPDATA%\Jarvis\rascunhos` · Config e log: `%APPDATA%\Jarvis`.
+
+---
+
+## No Linux
+
+O JARVIS também roda no Linux (testado no Ubuntu 24.04, sessão X11). O código do Windows continua igual: a parte do Linux
+fica em `pc_linux.py`, `tela_linux.py` e `plataforma.py`, e o resto escolhe o caminho certo sozinho.
+
+**Instalar (uma vez):** na pasta do projeto, `./instalar-linux.sh`. Ele instala os pacotes do sistema (apt), cria o ambiente
+Python em `.venv` e põe o **JARVIS** no menu de aplicativos. Para a IA local: `curl -fsSL https://ollama.com/install.sh | sh`
+e `ollama pull qwen3:14b` (ou use Gemini/Codex nas Configurações).
+**Abrir:** pelo menu de aplicativos ou `./abrir-jarvis.sh`.
+**Conferir:** `cd jarvis && ../.venv/bin/python teste_linux.py` abre um editor, escreve, salva, mexe no volume e testa voz e OCR
+(usa uma pasta temporária e devolve o volume como estava).
+
+**O que muda no Linux:**
+- *Sessão X11*: o controle de janelas (focar, digitar conferindo, Salvar como, “volta pra janela anterior”, atalho global)
+  usa o X11. No **Wayland**, escolha a sessão “Xorg/X11” na tela de login; senão, só os apps do XWayland obedecem.
+- *Bloco de notas* vira o editor de texto instalado (gedit, Editor de Texto do GNOME, Mousepad, Kate…); *calculadora*,
+  *terminal*, *gerenciador de arquivos* e os outros apps vêm dos atalhos `.desktop` do sistema.
+- *Volume* pelo PulseAudio/PipeWire (`pactl`) ou ALSA (`amixer`); *música* (pausar, continuar, próxima) por qualquer player
+  com MPRIS (Spotify, VLC, Rhythmbox, navegadores), pelo `playerctl`.
+- *“O que está na tela”* lê pela acessibilidade do Linux (AT-SPI) e, quando falta texto, pelo OCR do **Tesseract**
+  (local, sem internet). No Chrome/Chromium, abra com `--force-renderer-accessibility` para ele ler a página; o Firefox já expõe.
+- *Voz*: a neural (Piper) é a mesma; a de reserva é o **eSpeak NG**. O Whisper (ouvir) é o mesmo.
+- *Chaves* (FreeLLMAPI, Gemini, Codex) ficam no **chaveiro do sistema** (GNOME Keyring/KWallet, pelo `secret-tool`).
+  Sem chaveiro, vão para `~/.config/jarvis/chaves.json`, legível só pelo seu usuário.
+- *WhatsApp*: não existe WhatsApp Desktop para Linux, então ele não procura contato pelo nome. Diga o número
+  (“manda no WhatsApp para 11 91234-5678 dizendo oi”) e ele abre o rascunho no **WhatsApp Web** para você enviar.
+- *E-mail*: sem Outlook; ele abre o rascunho no seu programa de e-mail (Thunderbird, Evolution…) para você enviar.
+- *Power Automate* só existe no Windows.
+
+Rascunhos: `~/.local/share/jarvis/rascunhos` · Config, log e memória: `~/.config/jarvis`.

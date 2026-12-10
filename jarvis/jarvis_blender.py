@@ -9,7 +9,8 @@ from pathlib import Path
 import bpy
 
 PORTA = 9877
-TOKEN_FILE = Path.home() / "AppData" / "Roaming" / "Jarvis" / "blender.token"
+TOKEN_FILE = (Path.home() / "AppData" / "Roaming" / "Jarvis" if os.name == "nt" else  # Linux: ~/.config/jarvis
+              Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "jarvis") / "blender.token"
 CORES = {"vermelho": (0.8, 0.05, 0.05), "verde": (0.05, 0.6, 0.1), "azul": (0.05, 0.2, 0.8), "amarelo": (0.9, 0.8, 0.05),
          "laranja": (0.9, 0.35, 0.02), "roxo": (0.4, 0.1, 0.7), "rosa": (0.9, 0.3, 0.6), "branco": (0.9, 0.9, 0.9),
          "preto": (0.02, 0.02, 0.02), "cinza": (0.3, 0.3, 0.3), "marrom": (0.3, 0.15, 0.05), "dourado": (0.8, 0.6, 0.1)}

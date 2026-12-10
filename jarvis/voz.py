@@ -1,9 +1,12 @@
-"""Voz: fala com a voz pt-BR do Windows (Maria) e escuta com Whisper local."""
-import base64, collections, os, re, subprocess, threading, time
+"""Voz: fala com a voz neural Piper (ou a do sistema: Maria no Windows, eSpeak NG no Linux) e escuta com Whisper local."""
+import base64, collections, os, re, shutil, subprocess, threading, time
 from pathlib import Path
 
-VOZES_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Jarvis" / "vozes"
-VOZ_WINDOWS = "Voz do Windows (Maria)"
+import plataforma
+
+VOZES_DIR = plataforma.pasta_dados() / "vozes"
+VOZ_WINDOWS = "Voz do Windows (Maria)" if plataforma.WINDOWS else "Voz do sistema (eSpeak NG)"  # a voz de reserva
+SISTEMA = "do Windows" if plataforma.WINDOWS else "do sistema"
 
 
 VOZ_NATURAL = "Faber (português brasileiro)"
@@ -27,7 +30,7 @@ def preparar_faber():
 
 
 def vozes():
-    """Vozes disponíveis: as neurais (Piper) baixadas + a do Windows."""
+    """Vozes disponíveis: as neurais (Piper) baixadas + a do sistema."""
     return [VOZ_NATURAL] + sorted(p.stem for p in VOZES_DIR.glob("*.onnx") if p.stem != MODELO_FABER) + [VOZ_WINDOWS]
 
 # PowerShell que fica aberto: lê uma linha por fala e avisa S (começou) / E (terminou) / X (erro)
@@ -99,6 +102,58 @@ class FalanteWindows:
         with self.lock:
             if self.proc and self.proc.poll() is None and self.falando:
                 p, self.proc = self.proc, None  # mata no meio da fala; o próximo falar() abre outro
+                p.kill()
+                self.falando = False
+                self.on_evento("E", "parado")
+
+
+class FalanteSistema:
+    """Linux: voz do eSpeak NG (pt-BR), um processo por fala. Mesma interface e eventos da FalanteWindows."""
+    def __init__(self, on_evento):
+        self.on_evento, self.proc, self.falando = on_evento, None, False
+        self.lock = threading.Lock()
+
+    def aquecer(self):
+        if not (shutil.which("espeak-ng") or shutil.which("espeak")):
+            self.on_evento("X", "Nenhuma voz do sistema instalada (instale o pacote espeak-ng).")
+
+    def falar(self, texto, wav=None):
+        texto = limpar(texto)
+        if not texto:
+            return
+        exe = shutil.which("espeak-ng") or shutil.which("espeak")
+        if not exe:
+            return self.on_evento("X", "não achei o espeak-ng para falar (instale o pacote espeak-ng)")
+        self.parar()
+        args = [exe, "-v", "pt-br", "-s", "165"] + (["-w", wav] if wav else []) + ["--", texto]
+        with self.lock:
+            try:
+                proc = self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                    stderr=subprocess.PIPE)
+            except OSError as e:
+                return self.on_evento("X", f"não consegui iniciar a voz do sistema ({e})")
+            if not wav:
+                self.falando = True
+                self.on_evento("S", "")
+        threading.Thread(target=self._esperar, args=(proc, wav), daemon=True).start()
+
+    def _esperar(self, proc, wav):
+        erro = proc.stderr.read().decode("utf-8", "replace").strip()
+        codigo = proc.wait()
+        if proc is not self.proc:  # foi parado e substituído: o evento de fim já saiu
+            return
+        if wav:
+            return self.on_evento("W" if codigo == 0 else "X", erro)
+        if codigo not in (0, -9, -15):
+            self.on_evento("X", erro or f"o espeak-ng saiu com o código {codigo}")
+        if self.falando:
+            self.falando = False
+            self.on_evento("E", "")
+
+    def parar(self):
+        with self.lock:
+            if self.proc and self.proc.poll() is None and self.falando:
+                p, self.proc = self.proc, None
                 p.kill()
                 self.falando = False
                 self.on_evento("E", "parado")
@@ -230,7 +285,8 @@ class Microfone:
     @staticmethod
     def dispositivos():
         import sounddevice as sd
-        return [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0 and d["hostapi"] == 0][1:]
+        nomes = [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0 and d["hostapi"] == 0]
+        return nomes[1:] if plataforma.WINDOWS else nomes  # no Windows o primeiro é o "Mapeador de som"; no Linux, não
 
     def carregar(self):
         """Carrega o Whisper (demora alguns segundos na primeira vez)."""
@@ -510,11 +566,11 @@ def ler_wav(caminho):
 
 
 class Falante:
-    """Voz neural local (Piper) tocada pelo sounddevice; cai para a voz do Windows se faltar.
+    """Voz neural local (Piper) tocada pelo sounddevice; cai para a voz do sistema (Windows ou eSpeak NG) se faltar.
     on_evento('S'|'E'|'X'|'W', detalhe) é chamado de outra thread no início/fim reais da reprodução."""
     def __init__(self, on_evento, voz=None):
         self.on_evento, self.voz_nome = on_evento, voz
-        self.win = FalanteWindows(on_evento)
+        self.win = FalanteWindows(on_evento) if plataforma.WINDOWS else FalanteSistema(on_evento)
         self.voice, self.carregada, self.lock = None, None, threading.Lock()
         self.gen, self.falando = 0, False
         self.nivel_fala = 0.0
@@ -544,7 +600,7 @@ class Falante:
             else:
                 self.win.aquecer()
         except Exception as e:
-            self.on_evento("X", f"Não consegui preparar a voz neural ({e}). Usando a voz do Windows.")
+            self.on_evento("X", f"Não consegui preparar a voz neural ({e}). Usando a voz {SISTEMA}.")
             self.win.aquecer()
 
     def falar(self, texto, wav=None):
@@ -557,7 +613,7 @@ class Falante:
                 v = self._piper()
         except Exception as e:
             v = None
-            self.on_evento("X", f"voz neural indisponível ({e}); usando a voz do Windows")
+            self.on_evento("X", f"voz neural indisponível ({e}); usando a voz {SISTEMA}")
         if not v:
             return self.win.falar(texto, wav)
         gen = self.gen

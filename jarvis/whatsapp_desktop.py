@@ -7,6 +7,7 @@ import subprocess
 import time
 import unicodedata
 
+import plataforma  # no Linux, faz o `import pc` abaixo usar o pc_linux.py
 import pc
 
 APP_ID = r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
@@ -39,6 +40,10 @@ class WhatsApp:
 
     # ---------- janela e controles ----------
     def janela(self):
+        if not plataforma.WINDOWS:
+            raise Falha("No Linux não existe o WhatsApp Desktop, então não consigo procurar o contato pelo nome. "
+                        "Me diga o número com DDD (ex.: “manda no WhatsApp para 11 91234-5678 dizendo oi”) "
+                        "que eu abro o rascunho no WhatsApp Web. Não enviei nada.")
         h = next((w for w in pc.janelas() if pc.exe_de(w).lower() in ("whatsapp.root.exe", "whatsapp.exe")), None)
         if not h:
             subprocess.Popen(["explorer.exe", APP_ID])

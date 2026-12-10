@@ -2,6 +2,7 @@
 um modelo de visão. A captura fica só na memória (o PNG temporário do OCR é apagado na hora) e nunca vai para a memória."""
 import base64, io, os, re, subprocess, tempfile, threading, time
 from pathlib import Path
+import plataforma  # no Linux, faz o `import pc` abaixo usar o pc_linux.py
 import pc
 
 IMAGEM = re.compile(r"\b(imagem|imagens|foto|figura|desenho|jogo|game|video|vídeo|cor|cores|personagem|mapa|gráfico|grafico)\b", re.I)
@@ -128,6 +129,9 @@ def extrair_controles(pares, limite=120, nos=2500):
 
 def controles(h, limite=120, nos=2500):
     """Nomes e textos dos controles acessíveis da janela (UI Automation), sem repetição."""
+    if not plataforma.WINDOWS:
+        import tela_linux
+        return tela_linux.controles(h, limite, nos)
     import uiautomation as auto
     return extrair_controles(auto.WalkControl(auto.ControlFromHandle(h), maxDepth=16), limite, nos)
 
@@ -196,6 +200,9 @@ def _principal_de(pares, titulo, limite=4000, nos=8000):
 
 def texto_principal(h, limite=4000):
     """O texto do documento/campo principal (editor, página do navegador), separado de abas, menus e botões."""
+    if not plataforma.WINDOWS:
+        import tela_linux
+        return tela_linux.texto_principal(h, limite)
     import uiautomation as auto
     titulo = pc.titulo(h)
     for tentativa in range(5):  # Edge/Chrome só expõem a página alguns segundos depois da primeira consulta
@@ -246,6 +253,13 @@ def _focado_da_janela(h):
 def captura(h):
     """Imagem da janela (só na memória). None se estiver minimizada."""
     from PIL import ImageGrab
+    if not plataforma.WINDOWS:  # X11: os pixels da tela na área da janela (ela é trazida para a frente antes)
+        if pc.minimizada(h):
+            return None
+        pc.focar(h)
+        time.sleep(0.2)
+        x, y, lw, la = pc.geometria(h)
+        return ImageGrab.grab(bbox=(x, y, x + lw, y + la), xdisplay=None)
     import ctypes, ctypes.wintypes as w
     if ctypes.windll.user32.IsIconic(h):
         return None
@@ -297,8 +311,22 @@ def _limpar_ocr(texto):
 
 
 def ocr(img):
-    """Texto da imagem pelo OCR do próprio Windows (pt-BR), sem internet."""
+    """Texto da imagem pelo OCR do próprio Windows (pt-BR), sem internet. No Linux, pelo Tesseract (também local)."""
     fd, tmp = tempfile.mkstemp(suffix=".png")
+    if not plataforma.WINDOWS:
+        os.close(fd)
+        try:
+            try:
+                img = _preparar_ocr(img)
+            except Exception:
+                pass
+            img.save(tmp)
+            r = subprocess.run(["tesseract", tmp, "stdout", "-l", "por+eng"], capture_output=True, timeout=60)
+            if r.returncode:  # sem o pacote de português: tenta só inglês
+                r = subprocess.run(["tesseract", tmp, "stdout"], capture_output=True, timeout=60)
+            return r.stdout.decode("utf-8", "replace").strip()
+        finally:
+            os.remove(tmp)  # captura de tela nunca fica no disco
     os.close(fd)
     try:
         try:
@@ -422,8 +450,8 @@ def ver(h, pergunta, cfg, perguntar_envio, avisar=lambda s: None):
             if lido:
                 leu_algo = True
                 trecho, cortado = _trecho(lido, 1200)
-                partes.append("Texto lido nos pixels (OCR do Windows; pode ter erros de leitura): " + trecho
-                              + (" (texto cortado)" if cortado else ""))
+                partes.append(f"Texto lido nos pixels (OCR do {'Windows' if plataforma.WINDOWS else 'Tesseract'}; "
+                              "pode ter erros de leitura): " + trecho + (" (texto cortado)" if cortado else ""))
     if img is not None and quer_imagem:
         import core
         if not core.get_key():

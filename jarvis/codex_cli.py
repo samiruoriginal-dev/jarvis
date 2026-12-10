@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # só existe no Windows
+
 
 class Indisponivel(Exception):
     pass
@@ -34,7 +36,7 @@ def interpretar(r, funcoes):
 
 
 def _comando():
-    exe = shutil.which("codex.exe")
+    exe = shutil.which("codex.exe") or (shutil.which("codex") if os.name != "nt" else None)  # Linux: codex no PATH
     script = Path(os.environ.get("APPDATA", "")) / "npm/node_modules/@openai/codex/bin/codex.js"
     node = shutil.which("node.exe")
     if exe:
@@ -66,7 +68,7 @@ def responder(mensagens, ferramentas, api_key=""):
                           "--output-last-message","resposta.json","-"]
         try:
             proc = subprocess.run(args,input=prompt,encoding="utf8",errors="replace",capture_output=True,
-                                  cwd=work,env=env,timeout=55,creationflags=subprocess.CREATE_NO_WINDOW)
+                                  cwd=work,env=env,timeout=55,creationflags=NO_WINDOW)
             if proc.returncode:
                 erro = proc.stderr.lower()
                 if any(t in erro for t in ("401", "unauthorized", "invalid_api_key", "not logged in")):
