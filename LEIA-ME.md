@@ -13,10 +13,14 @@ Depois: `Agora transforma isso em dez perguntas e coloca o gabarito no final.` �
   (pegue em http://localhost:3001 → Keys). A chave fica no Gerenciador de Credenciais do Windows (“Jarvis/FreeLLMAPI”), nunca em arquivo ou log.
   Botão **Testar FreeLLMAPI** lista os modelos.
 - *Modelo local*: `qwen3:14b` (Ollama). Sem chave, tudo roda local (mais lento).
-- *Pesquisa web*: ligada por padrão. Para notícias, tempo, cotações e fatos recentes, o Jarvis consulta o
-  DuckDuckGo (sem chave) e responde citando a fonte de forma curta. A consulta sai do PC para o DuckDuckGo e os
+- *Consultas na internet*: ligadas por padrão, todas sem chave. **Tempo** vem do Open-Meteo (temperatura de verdade,
+  agora, hoje e amanhã; salve sua cidade em Configurações), **cotação** vem da AwesomeAPI (dólar, euro, bitcoin…) e o
+  resto (notícias, fatos recentes) do DuckDuckGo, sempre citando a fonte. A consulta sai do PC para esses serviços e os
   resultados vão ao provedor que responde (local ou remoto, conforme a escolha). Dá para desligar em
-  Configurações → “Permitir pesquisa web”; desligada, ele diz que não consegue confirmar dados atuais.
+  Configurações → “Permitir consultas na internet”; desligadas, ele diz que não consegue confirmar dados atuais.
+  Duas travas no mesmo pedido: **depois de ler a internet**, qualquer ação no PC (escrever, salvar, abrir, mandar,
+  memorizar…) pergunta antes; e **depois de ler arquivo, tela ou página**, ele mostra o texto que vai sair para a internet
+  e só busca com o seu “sim”.
 
 **Uso:** clique em **Microfone** e fale (a onda mostra o que o microfone capta). Ele envia **2 segundos depois da sua última palavra**
 (aparece “Enviando em 4… 3… 2… 1…”; se você voltar a falar, a contagem some e tudo vira uma mensagem só). Ventilador, chiado e
