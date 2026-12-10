@@ -77,6 +77,36 @@ ImageDraw.Draw(img).text((20, 30), "JARVIS 2026", fill="black", font=fonte)
 lido = tela.ocr(img)
 confere("Tesseract leu o texto da imagem", "JARVIS" in lido.upper(), repr(lido))
 
+print("== senha nunca é lida da tela (AT-SPI)")
+import types  # noqa: E402
+import tela_linux  # noqa: E402
+
+
+class No:
+    def __init__(self, papel, nome="", texto="", filhos=()):
+        self.papel, self.name, self.t, self.filhos = papel, nome, texto, list(filhos)
+        self.childCount = len(self.filhos)
+
+    def getRoleName(self):
+        return self.papel
+
+    def getChildAtIndex(self, i):
+        return self.filhos[i]
+
+    def queryText(self):
+        return types.SimpleNamespace(characterCount=len(self.t), getText=lambda a, b: self.t[a:b])
+
+
+arvore = No("frame", "Login", filhos=[No("password text", "Senha", "minha-senha-123"),
+                                      No("entry", "Senha do banco", "outra-senha-456"),
+                                      No("entry", "Usuário", "samuel ●●●●●●"), No("push button", "Entrar")])
+app_original = tela_linux._app_da_janela
+tela_linux._app_da_janela = lambda h: arvore
+lido = tela_linux.texto_principal(1) + " ".join(tela_linux.controles(1))
+tela_linux._app_da_janela = app_original
+confere("conteúdo de campo de senha fica de fora", "minha-senha" not in lido and "outra-senha" not in lido, lido)
+confere("máscara ●●● vira [oculto]", "●" not in lido and "[oculto]" in lido, lido)
+
 print("== WhatsApp por número (rascunho no WhatsApp Web, nada é enviado)")
 abertos, abrir_original = [], plataforma.abrir
 plataforma.abrir = abertos.append

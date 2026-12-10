@@ -12,6 +12,8 @@ sys.modules["pc"] = pc_falso
 
 import tela  # noqa: E402
 
+tela.plataforma.WINDOWS = True  # este teste confere o caminho do Windows (UI Automation, OCR do Windows)
+
 SEGREDO = "minha-senha-secreta-123"
 
 

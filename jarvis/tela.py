@@ -324,6 +324,8 @@ def ocr(img):
             r = subprocess.run(["tesseract", tmp, "stdout", "-l", "por+eng"], capture_output=True, timeout=60)
             if r.returncode:  # sem o pacote de português: tenta só inglês
                 r = subprocess.run(["tesseract", tmp, "stdout"], capture_output=True, timeout=60)
+            if r.returncode:
+                raise RuntimeError(r.stderr.decode("utf-8", "replace").strip()[:200] or f"tesseract saiu com {r.returncode}")
             return r.stdout.decode("utf-8", "replace").strip()
         finally:
             os.remove(tmp)  # captura de tela nunca fica no disco

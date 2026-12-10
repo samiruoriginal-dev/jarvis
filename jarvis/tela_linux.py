@@ -11,6 +11,8 @@ DOCS = ("document web", "document frame", "document text", "document spreadsheet
 TEXTOS = ("text", "entry", "paragraph", "terminal")
 LISTAVEIS = {"label", "push button", "toggle button", "page tab", "list item", "menu item", "link", "heading",
              "table cell", "tree item", "entry", "text", "check box", "radio button"}
+SENHA = re.compile(r"senha|password|passwd|passcode|c[óo]digo de seguran[çc]a|\b(cvv|cvc|pin)\b", re.I)
+MASCARA = re.compile(r"[•●▪◦]{3,}")  # •••• revela até o comprimento da senha: vira [oculto]
 RUIDO = {"sistema", "minimizar", "maximizar", "restaurar", "fechar", "system", "minimize", "maximize", "restore", "close"}
 
 
@@ -59,10 +61,21 @@ def _andar(no, profundidade=0, maximo=40, limite=4000):
             pilha.extend((f, p + 1) for f in reversed(filhos))
 
 
+def _eh_senha(n):
+    """Campo de senha (papel próprio no AT-SPI, ou campo de texto rotulado como senha): o conteúdo nunca é lido."""
+    papel = _papel(n)
+    if papel == "password text":
+        return True
+    return papel in ("entry", "text") and bool(SENHA.search(getattr(n, "name", "") or ""))
+
+
 def _texto(n, limite):
+    if _eh_senha(n):
+        return ""
     try:
         t = n.queryText()
-        return re.sub(r"\s+", " ", t.getText(0, min(t.characterCount, limite * 4)) or "").strip()[:limite]
+        texto = re.sub(r"\s+", " ", t.getText(0, min(t.characterCount, limite * 4)) or "").strip()
+        return MASCARA.sub("[oculto]", texto)[:limite]
     except Exception:
         return ""
 
@@ -113,7 +126,7 @@ def controles(h, limite=120, nos=2500):
             break
         if _papel(n) not in LISTAVEIS:
             continue
-        t = re.sub(r"\s+", " ", (getattr(n, "name", "") or "").strip())[:160]
+        t = MASCARA.sub("[oculto]", re.sub(r"\s+", " ", (getattr(n, "name", "") or "").strip()))[:160]
         if len(t) > 1 and t.casefold() not in vistos and t.casefold() not in RUIDO:
             vistos.add(t.casefold())
             out.append(t)
