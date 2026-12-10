@@ -34,6 +34,9 @@ Com o JARVIS minimizado aparece um painel pequeno no canto (onda, contagem, aç�
 “Pausa a música / continua / próxima faixa”, “Procura em Downloads o PDF mais recente e abre”.
 **Na web:** “Jarvis, como está o tempo hoje?”, “Qual a cotação do dólar?”, “Quais as notícias de hoje?” —
 ele pesquisa, lê os resultados e cita a fonte; se a busca falhar, diz que não deu para confirmar.
+**Leitura de tela:** “O que está aparecendo na minha tela?” — ele prioriza o elemento focado e o conteúdo
+visível, avisa quando um texto foi cortado e quando a leitura veio de OCR (que pode ter erros). Campo de
+senha nunca tem o conteúdo lido: aparece só como “[campo de senha, conteúdo oculto]”.
 Pastas pessoais (Downloads, Área de Trabalho…) são liberadas em Configurações → *Pastas pessoais*; liberar acesso local
 **não** libera envio ao FreeLLMAPI. Para sobrescrever ou excluir, ele diz o nome e espera “sim” (por voz ou botão).
 
